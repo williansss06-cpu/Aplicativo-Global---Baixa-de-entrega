@@ -29,7 +29,7 @@ BEGIN
       'id',v_manifest,'manifest_number','RACE-'||upper(v_tag),
       'driver_id','10000000-0000-4000-8000-000000000002','driver_name','Motorista Um',
       'vehicle_plate','TEST123','vehicle_type','Fiorino','origin_address','Depósito, Rio de Janeiro/RJ',
-      'departure_at','2026-12-01T07:00:00-03:00','duty',jsonb_build_object('max_shift_minutes',720,'max_continuous_drive_minutes',0,'break_minutes',0),
+      'departure_at','2026-12-01T07:00:00-03:00','duty',jsonb_build_object('max_shift_minutes',720,'max_continuous_drive_minutes',0,'break_minutes',0,'safety_buffer_minutes',0),
       'duty_confirmed',true,'vehicle_confirmed',true,'checklist_confirmed',true,'review_confirmed',true,
       'original_observations','Teste concorrente local','source_sha256',v_hash,
       'source_pdf_path','manifestos/'||v_manifest::text||'/'||v_hash||'.pdf',

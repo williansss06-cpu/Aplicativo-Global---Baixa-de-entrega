@@ -392,6 +392,13 @@
     return match ? Number(match[1]) : null;
   };
 
+  const MAX_SAFETY_BUFFER_MINUTES = 1440;
+  function safetyBufferMinutes(duty) {
+    if (!Object.prototype.hasOwnProperty.call(duty || {}, 'safety_buffer_minutes')) return 0;
+    const value = duty.safety_buffer_minutes;
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_SAFETY_BUFFER_MINUTES ? value : null;
+  }
+
   function solveRoute(input) {
     const { origin, stops, matrix, departureAt, duty, restrictionsResolved, nodeLimit = 150000 } = input || {};
     const deliveries = Array.isArray(stops) ? stops : [];
@@ -400,6 +407,7 @@
     if (!origin || (!String(origin.address || '').trim() && !origin.location)) blockers.push('Informe e confirme o ponto de saída do veículo.');
     if (!departureAt || !Number.isFinite(businessEpoch(departureAt))) blockers.push('Informe uma data e hora válidas para a saída (fuso America/Sao_Paulo).');
     if (!duty || duty.confirmed_by_admin !== true || !Number.isFinite(Number(duty.max_shift_minutes)) || Number(duty.max_shift_minutes) <= 0 || !Number.isFinite(Number(duty.max_continuous_drive_minutes)) || !Number.isFinite(Number(duty.break_minutes)) || Number(duty.max_continuous_drive_minutes) < 0 || Number(duty.break_minutes) < 0) blockers.push('Confirme os limites de jornada/descanso usados no planejamento; o sistema não adota limites legais presumidos.');
+    if (duty && safetyBufferMinutes(duty) === null) blockers.push('Informe uma margem de segurança válida entre 0 e 1440 minutos.');
     if (!deliveries.length) blockers.push('Inclua ao menos uma parada.');
     if (deliveries.some((stop) => !String(stop.address || '').trim())) blockers.push('Todas as paradas precisam ter endereço completo confirmado.');
     if (deliveries.length > 24) blockers.push('A matriz de endereços não atende ao limite desta integração; divida o manifesto em rotas menores.');
@@ -421,6 +429,7 @@
     const maxShiftMs = Number(duty.max_shift_minutes) * 60000;
     const maxContinuous = Number(duty.max_continuous_drive_minutes || 0);
     const breakMinutes = Number(duty.break_minutes || 0);
+    const safetyBufferMs = safetyBufferMinutes(duty) * 60000;
     const nodesMax = Math.max(1000, Number(nodeLimit) || 150000);
     const used = new Array(deliveries.length).fill(false);
     let nodes = 0, best = null, exhausted = false;
@@ -450,7 +459,7 @@
           if (!allowed || breakMinutes <= 0) continue;
           at += breakMinutes * 60000; pauses.push({ after_sequence_index: state.sequence.length - 1, minutes: breakMinutes }); driving = 0;
         }
-        const arrived = at + driveMs;
+        const arrived = at + driveMs + safetyBufferMs;
         const windowStart = stop.window_start ? businessEpoch(stop.window_start) : -Infinity;
         const windowEnd = stop.window_end ? businessEpoch(stop.window_end) : Infinity;
         const serviceStart = Math.max(arrived, windowStart);
@@ -466,7 +475,7 @@
           drive: driving + driveMs,
           sequence: state.sequence.concat(i),
           arrivals: state.arrivals.concat({ stop_id: stop.id, arrival_at: new Date(arrived).toISOString(), service_start_at: new Date(serviceStart).toISOString(), completion_at: new Date(completed).toISOString(), wait_minutes: Math.max(0, Math.round((serviceStart - arrived) / 60000)) }),
-          legs: state.legs.concat({ from_index: lastMatrixIndex, to_index: nextMatrixIndex, distance_meters: Number(edge.distance_meters), duration_seconds: driveMs / 1000 }),
+          legs: state.legs.concat({ from_index: lastMatrixIndex, to_index: nextMatrixIndex, distance_meters: Number(edge.distance_meters), duration_seconds: driveMs / 1000, safety_buffer_seconds: safetyBufferMs / 1000 }),
           pauses
         });
         used[i] = false;
@@ -492,6 +501,7 @@
     if (!origin || (!String(origin.address || '').trim() && !origin.location)) blockers.push('Informe um ponto de saída confirmado.');
     if (!departureAt || !Number.isFinite(businessEpoch(departureAt))) blockers.push('Informe uma data e hora válidas para a saída (fuso America/Sao_Paulo).');
     if (!duty || duty.confirmed_by_admin !== true || !Number.isFinite(Number(duty.max_shift_minutes)) || Number(duty.max_shift_minutes) <= 0 || !Number.isFinite(Number(duty.max_continuous_drive_minutes)) || !Number.isFinite(Number(duty.break_minutes)) || Number(duty.max_continuous_drive_minutes) < 0 || Number(duty.break_minutes) < 0) blockers.push('Confirme os limites de jornada/descanso; o sistema não presume limites legais.');
+    if (duty && safetyBufferMinutes(duty) === null) blockers.push('Informe uma margem de segurança válida entre 0 e 1440 minutos.');
     if (!deliveries.length || ids.length !== deliveries.length || new Set(ids).size !== ids.length || deliveries.some((stop) => !ids.includes(String(stop.id)))) blockers.push('A sequência proposta não contém exatamente todas as paradas, sem repetição.');
     if (deliveries.some((stop) => !String(stop.address || '').trim())) blockers.push('Todas as paradas precisam ter endereço completo confirmado.');
     if (deliveries.length > 24) blockers.push('A matriz ultrapassa o limite de 625 elementos desta integração.');
@@ -514,6 +524,7 @@
     const maxShiftMs = Number(duty.max_shift_minutes) * 60000;
     const maxContinuousMs = Number(duty.max_continuous_drive_minutes || 0) * 60000;
     const breakMinutes = Number(duty.break_minutes || 0);
+    const safetyBufferMs = safetyBufferMinutes(duty) * 60000;
     const violations = [], arrivals = [], legs = [], pauses = [];
     let at = depart, distance = 0, continuousDriveMs = 0, previousIndex = 0, previousStop = null;
     for (const id of ids) {
@@ -527,7 +538,7 @@
         if (!restAllowed || breakMinutes <= 0) violations.push({ stop_id: id, kind: 'rest_not_available', message: 'A pausa obrigatória não pode ocorrer no ponto atual.' });
         else { at += breakMinutes * 60000; pauses.push({ after_stop_id: previousStop?.id || null, minutes: breakMinutes }); continuousDriveMs = 0; }
       }
-      const arrivalMs = at + driveMs;
+      const arrivalMs = at + driveMs + safetyBufferMs;
       const windowStart = stop.window_start ? businessEpoch(stop.window_start) : -Infinity;
       const windowEnd = stop.window_end ? businessEpoch(stop.window_end) : Infinity;
       const serviceStartMs = Math.max(arrivalMs, windowStart);
@@ -536,7 +547,7 @@
       if (stop.deadline_at && completionMs > businessEpoch(stop.deadline_at)) violations.push({ stop_id: id, kind: 'deadline_missed', message: `O prazo da parada ${id} será ultrapassado.` });
       if (completionMs - depart > maxShiftMs) violations.push({ stop_id: id, kind: 'shift_exceeded', message: `A jornada confirmada será ultrapassada na parada ${id}.` });
       arrivals.push({ stop_id: id, arrival_at: new Date(arrivalMs).toISOString(), service_start_at: new Date(serviceStartMs).toISOString(), completion_at: new Date(completionMs).toISOString(), wait_minutes: Math.max(0, Math.round((serviceStartMs - arrivalMs) / 60000)) });
-      legs.push({ from_index: previousIndex, to_index: stopIndex, distance_meters: Number(edge.distance_meters), duration_seconds: driveMs / 1000 });
+      legs.push({ from_index: previousIndex, to_index: stopIndex, distance_meters: Number(edge.distance_meters), duration_seconds: driveMs / 1000, safety_buffer_seconds: safetyBufferMs / 1000 });
       distance += Number(edge.distance_meters);
       at = completionMs;
       continuousDriveMs += driveMs;

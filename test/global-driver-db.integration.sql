@@ -10,6 +10,18 @@ INSERT INTO public.global_entrega_usuarios (user_id,nome,email,perfil,ativo) VAL
  ('10000000-0000-4000-8000-000000000002','Motorista Um','driver1@test.invalid','motorista',true),
  ('10000000-0000-4000-8000-000000000003','Motorista Dois','driver2@test.invalid','motorista',true);
 
+BEGIN;
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000001',true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM public.global_driver_operational_settings) <> 1 THEN RAISE EXCEPTION 'TEST_FAILED: administrador ativo não lê configuração singleton'; END IF;
+END $$;
+SELECT set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000002',true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM public.global_driver_operational_settings) <> 0 THEN RAISE EXCEPTION 'TEST_FAILED: motorista leu configuração administrativa'; END IF;
+END $$;
+ROLLBACK;
+
 DO $$
 DECLARE
   v_manifest uuid := '20000000-0000-4000-8000-000000000001';
@@ -29,11 +41,20 @@ DECLARE
   v_blocked boolean;
   v_audit_count integer;
 BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.global_driver_operational_settings
+    WHERE id='global'
+      AND default_origin_address='Mundial, Estrada Velha Guarulhos-São Miguel, 1971, Guarulhos - SP, Brasil'
+      AND max_shift_minutes IS NULL AND max_continuous_drive_minutes IS NULL
+      AND break_minutes IS NULL AND average_service_minutes IS NULL AND safety_buffer_minutes IS NULL
+  ) THEN RAISE EXCEPTION 'TEST_FAILED: configuração inicial não preserva Mundial e parâmetros operacionais vazios'; END IF;
+  IF has_table_privilege('anon','public.global_driver_operational_settings','SELECT') THEN RAISE EXCEPTION 'TEST_FAILED: anon recebeu privilégio de SELECT'; END IF;
+  IF has_table_privilege('authenticated','public.global_driver_operational_settings','DELETE') THEN RAISE EXCEPTION 'TEST_FAILED: authenticated recebeu privilégio de DELETE'; END IF;
   v_payload := jsonb_build_object(
     'id',v_manifest,'manifest_number','TEST-MANIFEST-1','issue_date','2026-11-30',
     'driver_id','10000000-0000-4000-8000-000000000002','driver_name','Motorista Um',
     'vehicle_plate','TEST123','vehicle_type','Fiorino','origin_address','Depósito de teste, Rio de Janeiro/RJ',
-    'departure_at','2026-12-01T07:00:00-03:00','duty',jsonb_build_object('max_shift_minutes',720,'max_continuous_drive_minutes',0,'break_minutes',0),
+    'departure_at','2026-12-01T07:00:00-03:00','duty',jsonb_build_object('max_shift_minutes',720,'max_continuous_drive_minutes',0,'break_minutes',0,'safety_buffer_minutes',17),
     'duty_confirmed',true,'vehicle_confirmed',true,'checklist_confirmed',true,'review_confirmed',true,
     'original_observations','Observação operacional de teste','source_sha256',v_hash,
     'source_pdf_path','manifestos/'||v_manifest::text||'/'||v_hash||'.pdf',
@@ -46,6 +67,7 @@ BEGIN
     'restrictions',jsonb_build_array(jsonb_build_object('kind','appointment','scope','manifesto','required',true,'association_status','unresolved','original_text','Pedido sem associação confirmada'))
   );
   PERFORM public.global_manifesto_salvar_rascunho('10000000-0000-4000-8000-000000000001',v_payload);
+  IF (SELECT jornada->>'safety_buffer_minutes' FROM public.global_manifestos WHERE id=v_manifest) <> '17' THEN RAISE EXCEPTION 'TEST_FAILED: safety_buffer_minutes não foi persistido em jornada'; END IF;
   SELECT jsonb_agg(to_jsonb(id) ORDER BY sequencia) INTO v_sequence FROM public.global_manifesto_paradas WHERE manifesto_id=v_manifest;
   v_route := jsonb_build_object('feasible',true,'source','google_routes_api','sequence',v_sequence,'arrivals','[]'::jsonb,'metrics',jsonb_build_object('legs','[]'::jsonb,'violations','[]'::jsonb),'traffic_aware',true);
   v_blocked := false;
@@ -243,7 +265,7 @@ BEGIN
   v_payload := jsonb_build_object(
     'id',v_manifest,'manifest_number','TEST-MULTI-NF','driver_id','10000000-0000-4000-8000-000000000002',
     'driver_name','Motorista Um','vehicle_plate','TEST123','vehicle_type','Fiorino','origin_address','Depósito, Rio de Janeiro/RJ',
-    'departure_at','2026-12-01T07:00:00-03:00','duty',jsonb_build_object('max_shift_minutes',720,'max_continuous_drive_minutes',0,'break_minutes',0),
+    'departure_at','2026-12-01T07:00:00-03:00','duty',jsonb_build_object('max_shift_minutes',720,'max_continuous_drive_minutes',0,'break_minutes',0,'safety_buffer_minutes',0),
     'duty_confirmed',true,'vehicle_confirmed',true,'checklist_confirmed',true,'review_confirmed',true,
     'source_sha256',v_hash,'source_pdf_path','manifestos/'||v_manifest::text||'/'||v_hash||'.pdf',
     'stops',jsonb_build_array(jsonb_build_object(

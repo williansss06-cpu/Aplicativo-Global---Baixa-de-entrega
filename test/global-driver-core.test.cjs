@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const core = require('../global-driver-core.js');
 
 const sampleObservation = '123 KM - RL TEST-RL - RT TEST-RT - GPX - FIORINO - PEDIDO 9000001 ENTREGA DIA 15/02/27 AS 8HS - ENTREGAR AS DEMAIS ATÉ AS 10:00 - KIT EPI OBRIGATORIO PARA MOTO E AJUDANTE SEMPRE, BOTAS/LUVAS/EPIS.';
@@ -29,7 +31,7 @@ function routeInput(overrides = {}) {
     stops,
     matrix: makeMatrix(minutes),
     departureAt: '2027-02-15T07:30',
-    duty: { confirmed_by_admin: true, max_shift_minutes: 240, max_continuous_drive_minutes: 0, break_minutes: 0 },
+    duty: { confirmed_by_admin: true, max_shift_minutes: 240, max_continuous_drive_minutes: 0, break_minutes: 0, safety_buffer_minutes: 0 },
     restrictionsResolved: true,
     ...overrides
   };
@@ -156,6 +158,60 @@ test('gera uma sequência que atende o compromisso das 08h e conclui a outra par
   assert.equal(result.arrivals[1].completion_at, '2027-02-15T11:40:00.000Z');
 });
 
+test('margem explícita por trecho atrasa previsões e pode inviabilizar agendamento sem alterar distância', () => {
+  const input = routeInput({ sequence: ['stop-a', 'stop-b'] });
+  const withoutBuffer = core.evaluateSequence(input);
+  const withBuffer = core.evaluateSequence({
+    ...input,
+    duty: { ...input.duty, safety_buffer_minutes: 20 }
+  });
+  assert.equal(withoutBuffer.feasible, true);
+  assert.equal(withBuffer.feasible, false);
+  assert.ok(withBuffer.violations.some((item) => item.kind === 'appointment_missed'));
+  assert.equal(withBuffer.arrivals[0].arrival_at, '2027-02-15T11:05:00.000Z');
+  assert.equal(withBuffer.arrivals[1].completion_at, '2027-02-15T12:05:00.000Z');
+  assert.equal(withBuffer.distance_meters, withoutBuffer.distance_meters);
+  assert.equal(withBuffer.legs[0].duration_seconds, withoutBuffer.legs[0].duration_seconds);
+  assert.equal(withBuffer.legs[0].safety_buffer_seconds, 1200);
+});
+
+test('margem não conta como direção contínua efetiva no solver nem na sequência fixa', () => {
+  const input = {
+    origin: { address: 'Depósito, Rio de Janeiro/RJ' },
+    stops: [{ id: 'only-stop', address: 'Rua A, Rio de Janeiro/RJ', service_minutes: 0 }],
+    matrix: makeMatrix([[null, 10], [10, null]]),
+    departureAt: '2027-02-15T07:30',
+    duty: { confirmed_by_admin: true, max_shift_minutes: 60, max_continuous_drive_minutes: 10, break_minutes: 0, safety_buffer_minutes: 20 },
+    restrictionsResolved: true
+  };
+  const solved = core.solveRoute(input);
+  const evaluated = core.evaluateSequence({ ...input, sequence: ['only-stop'] });
+  for (const result of [solved, evaluated]) {
+    assert.equal(result.feasible, true);
+    assert.equal(result.arrivals[0].arrival_at, '2027-02-15T11:00:00.000Z');
+    assert.equal(result.legs[0].duration_seconds, 600);
+    assert.equal(result.legs[0].safety_buffer_seconds, 1200);
+  }
+});
+
+test('margem ausente permanece zero para manifestos antigos e valores explícitos inválidos bloqueiam', () => {
+  const legacy = routeInput();
+  delete legacy.duty.safety_buffer_minutes;
+  assert.equal(core.solveRoute(legacy).feasible, true);
+  for (const value of [-1, 1441, null, '5', Infinity]) {
+    const invalid = routeInput({ duty: { ...routeInput().duty, safety_buffer_minutes: value } });
+    const result = core.solveRoute(invalid);
+    assert.equal(result.blocked, true, `deveria rejeitar safety_buffer_minutes=${String(value)}`);
+    assert.ok(result.blockers.some((message) => message.includes('margem de segurança')));
+  }
+});
+
+test('cópias do core no navegador e na função Edge são byte a byte idênticas', () => {
+  const browserCore = fs.readFileSync(path.join(__dirname, '..', 'global-driver-core.js'));
+  const edgeCore = fs.readFileSync(path.join(__dirname, '..', 'supabase', 'functions', 'global-manifestos', 'global-driver-core.js'));
+  assert.deepEqual(edgeCore, browserCore);
+});
+
 test('bloqueia liberação quando uma associação obrigatória está pendente', () => {
   const result = core.solveRoute(routeInput({ restrictionsResolved: false }));
   assert.equal(result.feasible, false);
@@ -164,7 +220,7 @@ test('bloqueia liberação quando uma associação obrigatória está pendente',
 });
 
 test('bloqueia rota sem jornada explicitamente confirmada e sem tempo de atendimento', () => {
-  const input = routeInput({ duty: { max_shift_minutes: 240, max_continuous_drive_minutes: 0, break_minutes: 0 } });
+  const input = routeInput({ duty: { max_shift_minutes: 240, max_continuous_drive_minutes: 0, break_minutes: 0, safety_buffer_minutes: 0 } });
   input.stops[0].service_minutes = undefined;
   const result = core.solveRoute(input);
   assert.equal(result.blocked, true);
@@ -179,7 +235,7 @@ test('descanso só é inserido em parada marcada como local permitido', () => {
       { id: 'b', address: 'Rua B', service_minutes: 0 }
     ],
     matrix: makeMatrix([[null, 10, 10], [10, null, 10], [10, 10, null]]),
-    duty: { confirmed_by_admin: true, max_shift_minutes: 120, max_continuous_drive_minutes: 15, break_minutes: 15 }
+    duty: { confirmed_by_admin: true, max_shift_minutes: 120, max_continuous_drive_minutes: 15, break_minutes: 15, safety_buffer_minutes: 0 }
   });
   const result = core.solveRoute(input);
   assert.equal(result.feasible, true);
@@ -197,7 +253,7 @@ test('bloqueia trecho individual maior que a direção contínua máxima mesmo s
       { id: 'b', address: 'Rua B', service_minutes: 0, rest_allowed: true }
     ],
     matrix: makeMatrix([[null, 60, 60], [60, null, 10], [60, 10, null]]),
-    duty: { confirmed_by_admin: true, max_shift_minutes: 240, max_continuous_drive_minutes: 30, break_minutes: 30 }
+    duty: { confirmed_by_admin: true, max_shift_minutes: 240, max_continuous_drive_minutes: 30, break_minutes: 30, safety_buffer_minutes: 0 }
   });
   assert.equal(core.solveRoute(input).feasible, false);
   const fixed = core.evaluateSequence({ ...input, sequence: ['a', 'b'] });

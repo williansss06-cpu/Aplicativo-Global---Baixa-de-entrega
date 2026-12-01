@@ -22,7 +22,7 @@ function response(req: Request, body: unknown, status = 200) {
     "Vary": "Origin",
   };
   if (ALLOWED_ORIGINS.has(origin)) headers["Access-Control-Allow-Origin"] = origin;
-  return new Response(JSON.stringify(body), { status, headers });
+  return new Response(status === 204 ? null : JSON.stringify(body), { status, headers });
 }
 
 function fail(message: string, status = 400) {
@@ -52,6 +52,15 @@ async function authenticate(req: Request, adminRequired = false) {
   }
   if (adminRequired && profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
   return { db, user: authData.user, profile };
+}
+
+async function loadActiveDriver(db: any, driverId: unknown) {
+  if (!uuid(driverId)) throw Object.assign(new Error("Selecione um motorista cadastrado"), { status: 400 });
+  const { data, error } = await db.from("global_entrega_usuarios")
+    .select("user_id,nome,email,perfil,ativo").eq("user_id", driverId).maybeSingle();
+  if (error) throw Object.assign(new Error("Falha ao validar o motorista selecionado"), { status: 500 });
+  if (!data || data.ativo !== true || data.perfil !== "motorista") throw Object.assign(new Error("O motorista selecionado não está ativo ou não tem perfil autorizado"), { status: 400 });
+  return data;
 }
 
 async function jsonBody(req: Request) {
@@ -353,6 +362,8 @@ Deno.serve(async (req: Request) => {
       if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
       const p = body.manifest;
       if (!p || typeof p !== "object" || Array.isArray(p) || !uuid(p.id) || !/^[a-f0-9]{64}$/.test(String(p.source_sha256 || "")) || p.source_pdf_path !== `manifestos/${p.id}/${p.source_sha256}.pdf`) throw Object.assign(new Error("Documento ou caminho de PDF inválido"), { status: 400 });
+      const selectedDriver = await loadActiveDriver(db, p.driver_id);
+      p.driver_name = String(selectedDriver.nome || selectedDriver.email || selectedDriver.user_id);
       const { data: previousManifest, error: previousError } = await db.from("global_manifestos").select("hash_pdf,caminho_pdf").eq("id", p.id).maybeSingle();
       if (previousError) throw Object.assign(new Error("Não foi possível validar o PDF já associado ao rascunho"), { status: 500 });
       const cleanupCandidate = !(previousManifest?.hash_pdf === p.source_sha256 && previousManifest?.caminho_pdf === p.source_pdf_path);
