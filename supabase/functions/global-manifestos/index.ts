@@ -88,15 +88,36 @@ async function authorizeManifest(db: any, profile: any, id: string) {
   return manifest;
 }
 
+async function restrictionAudit(db: any, manifestId: string) {
+  const pageSize = 500;
+  const rows: any[] = [];
+  for (let offset = 0; offset < 100_000; offset += pageSize) {
+    const { data, error } = await db.from("global_manifesto_rota_auditoria").select("*")
+      .eq("manifesto_id", manifestId).eq("evento", "restriction_association_confirmed")
+      .order("registrado_em", { ascending: false }).order("id", { ascending: false })
+      .range(offset, offset + pageSize - 1);
+    if (error) return { data: null, error };
+    const page = data || [];
+    rows.push(...page);
+    if (page.length < pageSize) return { data: rows, error: null };
+  }
+  return { data: null, error: new Error("HISTORICO_AUDITORIA_LIMITE_100000") };
+}
+
 async function detail(db: any, manifest: any, includePdf = false, adminView = false) {
+  const auditQuery = adminView ? restrictionAudit(db, manifest.id) : Promise.resolve({ data: [], error: null });
   const [stops, invoices, restrictions, routes, changes, audit] = await Promise.all([
     db.from("global_manifesto_paradas").select("*").eq("manifesto_id", manifest.id).order("sequencia"),
     db.from("global_manifesto_entregas").select("*").eq("manifesto_id", manifest.id).order("criado_em"),
     db.from("global_manifesto_restricoes").select("*").eq("manifesto_id", manifest.id).order("criado_em"),
     db.from("global_manifesto_rotas").select("*").eq("manifesto_id", manifest.id).order("versao", { ascending: false }),
     db.from("global_manifesto_alteracoes").select("*").eq("manifesto_id", manifest.id).order("criado_em", { ascending: false }),
-    db.from("global_manifesto_rota_auditoria").select("*").eq("manifesto_id", manifest.id).order("registrado_em", { ascending: false }).limit(100),
+    auditQuery,
   ]);
+  if (audit.error?.message === "HISTORICO_AUDITORIA_LIMITE_100000") {
+    console.error("[global-manifestos] restriction audit history reached safe read limit", JSON.stringify({ cap: 100000 }));
+    throw Object.assign(new Error("O histórico de confirmações deste manifesto atingiu o limite seguro de leitura; a liberação foi bloqueada para preservar a auditoria."), { status: 503 });
+  }
   for (const r of [stops, invoices, restrictions, routes, changes, audit]) if (r.error) throw Object.assign(new Error("Falha ao consultar dados do manifesto"), { status: 500 });
   const invoiceRows = invoices.data || [];
   const deliveryIds = invoiceRows.map((item: any) => item.entrega_id).filter(Boolean);
@@ -157,23 +178,62 @@ function normalizeStops(detailData: any) {
 
 function restrictionsResolved(detailData: any) {
   const invoices = detailData.invoices || [];
-  return (detailData.restrictions || []).every((r: any) => {
+  const stops = detailData.stops || [];
+  const restrictions = detailData.restrictions || [];
+  const flattenRule = (value: any) => {
+    let node = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    const merged = { ...node };
+    for (let depth = 0; depth < 8 && node.rule && typeof node.rule === "object" && !Array.isArray(node.rule); depth++) {
+      node = node.rule;
+      Object.assign(merged, node);
+    }
+    return merged;
+  };
+  const localEpoch = (rule: any) => {
+    const value = rule.at_local || (rule.date && rule.time ? `${rule.date}T${rule.time}` : null);
+    const epoch = value ? CORE.businessEpoch(String(value)) : null;
+    return Number.isFinite(epoch) ? epoch : null;
+  };
+  const auditConfirms = (restriction: any) => {
+    return CORE.restrictionAssociationAudited(restriction, detailData.audit || []);
+  };
+  const sameEpoch = (value: any, expected: number) => Number.isFinite(Date.parse(value || "")) && Date.parse(value) === expected;
+
+  return restrictions.every((r: any) => {
     if (!r.obrigatoria) return true;
+    if (!CORE.restrictionAssociationShapeValid(r)) return false;
     if (!["confirmed", "matched_from_document", "not_applicable"].includes(r.associacao_status)) return false;
     if (r.tipo === "safety_equipment") {
       const restored = CORE.restoreSafetyEquipmentRule(
-        { ...(r.regra || {}), kind: r.tipo, original_text: r.evidencia_original },
+        { ...flattenRule(r.regra), kind: r.tipo, original_text: r.evidencia_original },
         detailData.manifest?.observacoes_originais || "",
       );
       if (!String(restored.original_text || "").trim() || !restored.items.length) return false;
     }
     if (["order", "all_except_order"].includes(r.escopo)) {
-      const matches = CORE.findExplicitOrderInvoice(String(r.referencia_pedido || ""), invoices.map((invoice: any) => ({
-        ...invoice,
-        order_number: invoice.numero_pedido,
-        order_number_source: invoice.origem_pedido,
-      })), r.escopo === "all_except_order");
-      if (!matches || String(r.manifesto_entrega_id || "") !== String(matches.invoice.id || "")) return false;
+      const target = invoices.find((invoice: any) => String(invoice.id) === String(r.manifesto_entrega_id));
+      if (!target || !auditConfirms(r)) return false;
+      const reference = String(r.referencia_pedido || "").trim();
+      const rule = flattenRule(r.regra);
+      const stop = stops.find((item: any) => String(item.id) === String(target.parada_id));
+      if (!stop) return false;
+      if (r.tipo === "appointment") {
+        const expected = localEpoch(rule);
+        if (expected === null || !sameEpoch(stop.janela_inicio, expected) || !sameEpoch(stop.janela_fim, expected)) return false;
+      }
+      if (r.tipo === "deadline" && r.escopo === "all_except_order") {
+        const appointment = restrictions.find((item: any) => item.tipo === "appointment" &&
+          String(item.referencia_pedido || "").trim() === reference &&
+          String(item.manifesto_entrega_id || "") === String(target.id));
+        const appointmentRule = appointment ? flattenRule(appointment.regra) : {};
+        const expectedRule = { ...rule, date: rule.date || appointmentRule.date || String(appointmentRule.at_local || "").slice(0, 10) };
+        const expected = localEpoch(expectedRule);
+        if (expected === null) return false;
+        for (const invoice of invoices.filter((item: any) => String(item.id) !== String(target.id))) {
+          const otherStop = stops.find((item: any) => String(item.id) === String(invoice.parada_id));
+          if (!otherStop || !sameEpoch(otherStop.prazo_ate, expected)) return false;
+        }
+      }
     }
     return true;
   });
@@ -208,7 +268,10 @@ function routeDocument(result: any, trafficAware = true, matrixDiagnostics: any 
 
 function provisionalRouteDocument(detailData: any, diagnostics: any) {
   const sequence = CORE.provisionalSequence(normalizeStops(detailData));
-  const warning = "Rota ainda não validada. A sequência provisória prioriza agendamentos e prazos cadastrados; não há horários estimados.";
+  const staleDeparture = diagnostics?.reason === "departure_time_elapsed";
+  const warning = staleDeparture
+    ? "A partida informada já passou. A sequência provisória prioriza agendamentos e prazos cadastrados; atualize somente com o horário real para validar a viabilidade. Não há horários estimados."
+    : "Rota ainda não validada. A sequência provisória prioriza agendamentos e prazos cadastrados; não há horários estimados.";
   return {
     feasible: false,
     source: "manual_review",
@@ -221,7 +284,7 @@ function provisionalRouteDocument(detailData: any, diagnostics: any) {
     metrics: {
       validation_status: "pending",
       provisional: true,
-      validation_reason: "route_provider_unavailable",
+      validation_reason: staleDeparture ? "departure_time_elapsed" : "route_provider_unavailable",
       distance_meters: null,
       estimated_completion_at: null,
       legs: [],
@@ -254,7 +317,14 @@ function storedRouteDocument(route: any) {
 
 async function matrixFor(points: any[], departureAt: string) {
   const apiKey = Deno.env.get("GLOBAL_GOOGLE_MAPS_SERVER_KEY");
-  const unavailable = (diagnostics: any) => Object.assign(new Error("Serviço de roteirização indisponível"), { status: 502, routeProviderFailure: true, routeDiagnostics: diagnostics });
+  const waypointCounts = {
+    point_count: points.length,
+    coordinate_points: points.filter((point) => !!point.location).length,
+    address_points: points.filter((point) => !point.location && !!String(point.address || "").trim()).length,
+    missing_points: points.filter((point) => !point.location && !String(point.address || "").trim()).length,
+    departure_at: departureAt,
+  };
+  const unavailable = (diagnostics: any) => Object.assign(new Error("Serviço de roteirização indisponível"), { status: 502, routeProviderFailure: true, routeDiagnostics: { ...diagnostics, waypoint_counts: waypointCounts } });
   if (!apiKey) throw unavailable({ phase: "matrix", reason: "server_key_not_configured", http_status: null });
   const n = points.length;
   if (n < 2 || n > 25 || n * n > 625) throw Object.assign(new Error("A rota excede o limite operacional de 24 paradas"), { status: 400 });
@@ -296,7 +366,7 @@ async function matrixFor(points: any[], departureAt: string) {
   const elements = await resp.json().catch(() => null);
   if (!Array.isArray(elements)) throw unavailable({ phase: "matrix", reason: "invalid_response", http_status: resp.status });
   const parsed = CORE.routeMatrixFromElements(n, elements);
-  const diagnostics = { phase: "matrix", http_status: resp.status, ...parsed.diagnostics };
+  const diagnostics = { phase: "matrix", http_status: resp.status, ...parsed.diagnostics, waypoint_counts: waypointCounts };
   if (diagnostics.unavailable_pairs > 0) {
     console.warn("[global-manifestos] Google Routes matrix has unavailable elements", JSON.stringify(diagnostics));
   }
@@ -353,7 +423,7 @@ function routePreflight(manifest: any, detailData: any, origin: any, departureAt
   if (isPlanning && (!String(manifest.placa || "").trim() || !String(manifest.tipo_veiculo || "").trim() || manifest.veiculo_confirmado !== true)) blockers.push("Confirme placa, tipo e veículo antes de calcular a rota.");
   if (isPlanning && (manifest.jornada_confirmada !== true || manifest.checklist_confirmado !== true || manifest.revisao_administrativa !== true)) blockers.push("Conclua a conferência administrativa, jornada e checklist antes de calcular a rota.");
   if (!origin || (!String(origin.address || "").trim() && !origin.location)) blockers.push("Confirme o endereço real de origem antes de calcular a rota.");
-  if (!departureAt) blockers.push("Informe data e hora de partida antes de calcular a rota.");
+  if (!departureAt || !Number.isFinite(Date.parse(departureAt))) blockers.push("Informe data e hora de partida válidas antes de calcular a rota.");
   const bufferValid = !Object.prototype.hasOwnProperty.call(duty, "safety_buffer_minutes") || validInteger(duty.safety_buffer_minutes, 0, 1440);
   if (!validInteger(duty.max_shift_minutes, 1, 1440) || !validInteger(duty.max_continuous_drive_minutes, 0, 1440) || !validInteger(duty.break_minutes, 0, 1440) || !bufferValid) blockers.push("Informe e confirme jornada, direção contínua, pausas e margem; nenhum valor operacional é presumido.");
   if (!stops.length) blockers.push("Inclua ao menos uma parada antes de calcular a rota.");
@@ -367,12 +437,23 @@ function routePreflight(manifest: any, detailData: any, origin: any, departureAt
 async function calculate(db: any, manifest: any, detailData: any, options: any = {}) {
   const stops = normalizeStops(detailData);
   const fixed = Array.isArray(options.sequence) ? options.sequence.map(String) : null;
-  const depart = options.departure_at || manifest.partida_em;
+  const requestedDeparture = options.departure_at || manifest.partida_em;
+  let depart = requestedDeparture;
+  const requestedEpoch = Date.parse(requestedDeparture || "");
+  if (Number.isFinite(requestedEpoch) && requestedEpoch <= Date.now() && ["released", "in_progress"].includes(manifest.status)) {
+    depart = new Date(Date.now() + 60_000).toISOString();
+  }
   const origin = options.origin || { address: manifest.endereco_origem };
   const orderedStops = fixed ? stops : stops;
   const preflight = routePreflight(manifest, detailData, origin, depart);
   if (preflight.length) return { result: { feasible: false, blocked: true, blockers: preflight, sequence: [], arrivals: [], source: "google_routes_api" }, trafficAware: false };
-  if (!depart) return { result: { feasible: false, blocked: true, blockers: ["Horário de partida não confirmado"], sequence: [], arrivals: [] }, trafficAware: false };
+  if (Number.isFinite(requestedEpoch) && requestedEpoch <= Date.now() && !["released", "in_progress"].includes(manifest.status)) {
+    throw Object.assign(new Error("O horário de partida já passou; nenhuma ETA será calculada"), {
+      status: 409,
+      routeProvisionalRequired: true,
+      routeDiagnostics: { phase: "preflight", reason: "departure_time_elapsed", departure_at: requestedDeparture },
+    });
+  }
   if (stops.length > 24) return { result: { feasible: false, blocked: true, blockers: ["A rota excede 24 paradas"], sequence: [], arrivals: [] }, trafficAware: false };
   const points = [origin, ...orderedStops.map((s: any) => ({ address: s.address, location: s.location }))];
   const { matrix, diagnostics: matrixDiagnostics } = await matrixFor(points, depart);
@@ -541,24 +622,37 @@ Deno.serve(async (req: Request) => {
       if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
       const manifest = await authorizeManifest(db, profile, String(body.id || ""));
       if (!["draft", "planned", "released"].includes(manifest.status)) throw Object.assign(new Error("Este estado do manifesto não permite recalcular a rota"), { status: 409 });
+      if (Object.prototype.hasOwnProperty.call(body, "departure_at") && op !== "calculate-route") {
+        throw Object.assign(new Error("departure_at só é aceito na prévia administrativa somente leitura"), { status: 400 });
+      }
+      let diagnosticDepartureAt: string | undefined;
+      if (Object.prototype.hasOwnProperty.call(body, "departure_at")) {
+        const epoch = typeof body.departure_at === "string" ? Date.parse(body.departure_at) : NaN;
+        if (!Number.isFinite(epoch) || epoch < Date.now() + 15_000 || epoch > Date.now() + 48 * 60 * 60_000) {
+          throw Object.assign(new Error("A prévia somente leitura exige partida futura dentro de 48 horas"), { status: 400 });
+        }
+        diagnosticDepartureAt = new Date(epoch).toISOString();
+      }
       if (manifest.status === "released" && (manifest.iniciado_em || Number(manifest.entregas_concluidas || 0) > 0)) {
         throw Object.assign(new Error("Após o início do manifesto, a rota deve ser recalculada pela posição atual do motorista"), { status: 409 });
       }
       const data = await detail(db, manifest, false, true);
-      let calculated: any = null, providerFailure: any = null;
-      try { calculated = await calculate(db, manifest, data, { sequence: body.sequence }); }
+      let calculated: any = null, providerFailure: any = null, provisionalRequired: any = null;
+      try { calculated = await calculate(db, manifest, data, { sequence: body.sequence, departure_at: diagnosticDepartureAt }); }
       catch (error: any) {
-        if (error?.routeProviderFailure !== true) throw error;
-        providerFailure = error;
-        console.warn("[global-manifestos] Google Routes request failed", JSON.stringify(error.routeDiagnostics || { phase: "matrix", reason: "provider_error" }));
+        if (error?.routeProviderFailure === true) {
+          providerFailure = error;
+          console.warn("[global-manifestos] Google Routes request failed", JSON.stringify(error.routeDiagnostics || { phase: "matrix", reason: "provider_error" }));
+        } else if (error?.routeProvisionalRequired === true) provisionalRequired = error;
+        else throw error;
       }
       const providerUnavailable = !!providerFailure || (!!calculated && !calculated.result.feasible && Number(calculated.matrixDiagnostics?.unavailable_pairs || 0) > 0);
-      if (providerUnavailable) {
-        const diagnostics = providerFailure?.routeDiagnostics || calculated?.matrixDiagnostics || null;
+      if (providerUnavailable || provisionalRequired) {
+        const diagnostics = providerFailure?.routeDiagnostics || provisionalRequired?.routeDiagnostics || calculated?.matrixDiagnostics || null;
         const route = provisionalRouteDocument(data, diagnostics);
-        if (op === "calculate-route") return response(req, { route, blockers: route.metrics.blockers, provider_unavailable: true });
+        if (op === "calculate-route") return response(req, { route, blockers: route.metrics.blockers, provider_unavailable: providerUnavailable, warning: route.metrics.map_warning });
         const activeRoute = (data.routes || []).find((item: any) => item.status === "active");
-        if (activeRoute) {
+        if (providerUnavailable && activeRoute) {
           return response(req, {
             route: storedRouteDocument(activeRoute), route_id: activeRoute.id, status: manifest.status,
             provider_unavailable: true, warning: "O serviço de roteirização continua indisponível; a rota ativa e seu histórico foram preservados."
@@ -566,7 +660,7 @@ Deno.serve(async (req: Request) => {
         }
         const { data: routeId, error } = await db.rpc("global_manifesto_planejar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: route });
         if (error) throw Object.assign(new Error("A sequência provisória não pôde ser salva; revise os dados e restrições do manifesto"), { status: 409 });
-        return response(req, { route, route_id: routeId, status: "planned", provider_unavailable: true });
+        return response(req, { route, route_id: routeId, status: "planned", provider_unavailable: providerUnavailable, warning: route.metrics.map_warning });
       }
       const { result, trafficAware, matrixDiagnostics } = calculated;
       if (op === "calculate-route" || !result.feasible) {
@@ -584,7 +678,7 @@ Deno.serve(async (req: Request) => {
       const manifest = await authorizeManifest(db, profile, String(body.id || ""));
       if (!uuid(body.route_id)) throw Object.assign(new Error("Rota atual obrigatória"), { status: 400 });
       const detailData = await detail(db, manifest, false, true);
-      if (!restrictionsResolved(detailData)) throw Object.assign(new Error("Há restrições obrigatórias sem vínculo documental comprovado; mantenha a revisão administrativa pendente"), { status: 409 });
+      if (!restrictionsResolved(detailData)) throw Object.assign(new Error("Há restrições obrigatórias sem associação confirmada, horário aplicado ou auditoria administrativa válida"), { status: 409 });
       const { data, error } = await db.rpc("global_manifesto_liberar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: body.route_id });
       if (error) throw Object.assign(new Error("Liberação recusada; revise restrições, duplicidades e checklist"), { status: 409 });
       return response(req, { ok: true, released_invoices: data });

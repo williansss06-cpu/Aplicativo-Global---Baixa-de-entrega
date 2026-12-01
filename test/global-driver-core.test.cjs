@@ -95,27 +95,83 @@ test('não associa o pedido 9000001 a uma NF sem prova explícita por documento'
   assert.ok(rules.filter((rule) => ['appointment', 'deadline'].includes(rule.kind)).every((rule) => rule.requires_admin_confirmation));
 });
 
-test('associação por pedido só é automática com ordem documental inequívoca para todas as entregas', () => {
+test('associa a NF com pedido explicitamente documentado e aplica o prazo às demais sem exigir prova em cada NF', () => {
   const parsed = core.parseOperationalNotes(sampleObservation);
   const rules = core.matchOrderRestrictions(parsed, [
     { invoice_number: '9001001', order_number: '9000001', order_number_source: 'document_explicit' },
-    { invoice_number: '9001002', order_number: '5208906', order_number_source: 'document_explicit' }
+    { invoice_number: '9001002', order_number: null, order_number_source: 'unknown' },
+    { invoice_number: '9001003', order_number: null, order_number_source: 'unknown' }
   ]);
   const appointment = rules.find((rule) => rule.kind === 'appointment');
   const deadline = rules.find((rule) => rule.kind === 'deadline');
   assert.deepEqual(appointment.linked_invoice_numbers, ['9001001']);
-  assert.deepEqual(deadline.linked_invoice_numbers, ['9001002']);
+  assert.deepEqual(deadline.linked_invoice_numbers, ['9001002', '9001003']);
   assert.equal(deadline.excluded_invoice_number, '9001001');
   assert.equal(deadline.requires_admin_confirmation, false);
 });
 
-test('uma linha sem pedido explícito mantém o prazo das demais entregas pendente', () => {
+test('ordem documental em outra NF torna a associação ambígua e exige decisão administrativa explícita', () => {
   const parsed = core.parseOperationalNotes(sampleObservation);
   const rules = core.matchOrderRestrictions(parsed, [
     { invoice_number: '9001001', order_number: '9000001', order_number_source: 'document_explicit' },
-    { invoice_number: '9001002' }
+    { invoice_number: '9001002', order_number: '9000001', order_number_source: 'document_explicit' }
   ]);
+  assert.equal(rules.find((rule) => rule.kind === 'appointment').association_status, 'unresolved');
   assert.equal(rules.find((rule) => rule.kind === 'deadline').association_status, 'unresolved');
+});
+
+test('confirmação de pedido–NF só passa com evento de auditoria que corresponda integralmente ao registro', () => {
+  const restriction = {
+    id: 'restriction-1', tipo: 'appointment', escopo: 'order', referencia_pedido: '5208905',
+    manifesto_entrega_id: 'invoice-row-1', associacao_status: 'confirmed',
+    confirmada_por: 'admin-1', confirmada_em: '2026-12-01T11:00:00.000Z'
+  };
+  const event = {
+    evento: 'restriction_association_confirmed', ator_id: 'admin-1', detalhes: {
+      restriction_id: 'restriction-1', invoice_id: 'invoice-row-1', kind: 'appointment',
+      scope: 'order', order_reference: '5208905', confirmed_at: '2026-12-01T11:00:00.000Z'
+    }
+  };
+  assert.equal(core.restrictionAssociationAudited(restriction, [event]), true);
+  assert.equal(core.restrictionAssociationAudited(restriction, []), false);
+  assert.equal(core.restrictionAssociationAudited({ ...restriction, associacao_status: 'matched_from_document' }, [event]), false);
+  assert.equal(core.restrictionAssociationAudited(restriction, [{ ...event, ator_id: 'different-admin' }]), false);
+  assert.equal(core.restrictionAssociationAudited(restriction, [{ ...event, detalhes: { ...event.detalhes, restriction_id: 'other-restriction' } }]), false);
+  assert.equal(core.restrictionAssociationAudited(restriction, [{ ...event, detalhes: { ...event.detalhes, invoice_id: 'other-invoice' } }]), false);
+  assert.equal(core.restrictionAssociationAudited(restriction, [{ ...event, detalhes: { ...event.detalhes, kind: 'deadline' } }]), false);
+  assert.equal(core.restrictionAssociationAudited(restriction, [{ ...event, detalhes: { ...event.detalhes, scope: 'manifesto' } }]), false);
+  assert.equal(core.restrictionAssociationAudited(restriction, [{ ...event, detalhes: { ...event.detalhes, order_reference: 'another-order' } }]), false);
+  assert.equal(core.restrictionAssociationAudited(restriction, [{ ...event, detalhes: { ...event.detalhes, confirmed_at: '2026-12-01T11:00:01.000Z' } }]), false);
+  assert.equal(core.restrictionAssociationAudited({ ...restriction, confirmada_em: 'invalid' }, [event]), false);
+});
+
+test('escopo de agendamento/prazo é específico e a confirmação administrativa não exige pedido impresso na NF', () => {
+  const appointment = {
+    tipo: 'appointment', escopo: 'order', associacao_status: 'confirmed',
+    manifesto_entrega_id: 'invoice-row-1', referencia_pedido: '5208905', obrigatoria: true
+  };
+  const deadline = {
+    tipo: 'deadline', escopo: 'all_except_order', associacao_status: 'confirmed',
+    manifesto_entrega_id: 'invoice-row-1', referencia_pedido: '5208905', obrigatoria: true
+  };
+  assert.equal(core.restrictionAssociationShapeValid(appointment), true);
+  assert.equal(core.restrictionAssociationShapeValid(deadline), true);
+  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, escopo: 'manifesto' }), false);
+  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, escopo: 'unresolved' }), false);
+  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, associacao_status: 'matched_from_document' }), false);
+  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, manifesto_entrega_id: null }), false);
+  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, referencia_pedido: '  ' }), false);
+  assert.equal(core.restrictionAssociationShapeValid({ ...deadline, escopo: 'order' }), false);
+  assert.equal(core.restrictionAssociationShapeValid({ tipo: 'safety_equipment', escopo: 'manifesto', obrigatoria: true }), true);
+  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, obrigatoria: false, escopo: 'unresolved' }), true);
+  const confirmed = {
+    ...appointment, id: 'restriction-1', confirmada_por: 'admin-1', confirmada_em: '2026-12-01T11:00:00.000Z'
+  };
+  const event = { evento: 'restriction_association_confirmed', ator_id: 'admin-1', detalhes: {
+    restriction_id: 'restriction-1', invoice_id: 'invoice-row-1', kind: 'appointment',
+    scope: 'order', order_reference: '5208905', confirmed_at: '2026-12-01T11:00:00.000Z'
+  } };
+  assert.equal(core.restrictionAssociationAudited(confirmed, [event]), true);
 });
 
 test('leitura espacial agrupa linhas por coordenada e mantém a ordem horizontal de colunas', () => {

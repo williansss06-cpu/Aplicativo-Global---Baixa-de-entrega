@@ -389,12 +389,11 @@
     return (parsed?.rules || []).map((rule) => {
       if (!['order', 'all_except_order', 'unresolved'].includes(rule.scope) || !rule.order_number && !rule.excluded_order_number) return { ...rule };
       const reference = rule.order_number || rule.excluded_order_number;
-      const matches = entries.filter((item) => clean(item.order_number) === clean(reference) && item.order_number_source === 'document_explicit');
-      const missingOrderProof = rule.scope === 'all_except_order' && entries.some((item) => item.order_number_source !== 'document_explicit' || !clean(item.order_number));
-      if (matches.length !== 1 || missingOrderProof) return { ...rule, linked_invoice_numbers: [], excluded_invoice_number: null, association_status: 'unresolved', requires_admin_confirmation: true };
-      const matchedInvoice = String(matches[0].invoice_number || '');
+      const matches = entries.map((item, index) => ({ item, index })).filter(({ item }) => clean(item.order_number) === clean(reference) && item.order_number_source === 'document_explicit');
+      if (matches.length !== 1) return { ...rule, linked_invoice_numbers: [], excluded_invoice_number: null, association_status: 'unresolved', requires_admin_confirmation: true };
+      const matchedInvoice = String(matches[0].item.invoice_number || '');
       const linked = rule.scope === 'all_except_order'
-        ? entries.filter((item) => clean(item.order_number) !== clean(reference)).map((item) => String(item.invoice_number || ''))
+        ? entries.filter((_, index) => index !== matches[0].index).map((item) => String(item.invoice_number || ''))
         : [matchedInvoice];
       return {
         ...rule,
@@ -663,5 +662,36 @@
     return /^[a-f0-9]{64}$/.test(hash) && (entries || []).some((entry) => String(entry.source_sha256 || '').toLowerCase() === hash);
   }
 
-  return Object.freeze({ fold, clean, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash });
+  function restrictionAssociationAudited(restriction, entries) {
+    if (!restriction || restriction.associacao_status !== 'confirmed' || !restriction.id || !restriction.manifesto_entrega_id || !restriction.confirmada_por || !restriction.confirmada_em) return false;
+    const confirmedAt = Date.parse(restriction.confirmada_em);
+    if (!Number.isFinite(confirmedAt)) return false;
+    return (entries || []).some((entry) => {
+      const details = entry?.detalhes && typeof entry.detalhes === 'object' && !Array.isArray(entry.detalhes) ? entry.detalhes : {};
+      return entry?.evento === 'restriction_association_confirmed' &&
+        String(entry.ator_id) === String(restriction.confirmada_por) &&
+        String(details.restriction_id) === String(restriction.id) &&
+        String(details.invoice_id) === String(restriction.manifesto_entrega_id) &&
+        String(details.kind) === String(restriction.tipo) &&
+        String(details.scope) === String(restriction.escopo) &&
+        String(details.order_reference || '') === String(restriction.referencia_pedido || '') &&
+        Date.parse(details.confirmed_at || '') === confirmedAt;
+    });
+  }
+
+  function restrictionAssociationShapeValid(restriction) {
+    if (!restriction || restriction.obrigatoria !== true) return true;
+    const scope = String(restriction.escopo || '');
+    if (restriction.tipo === 'appointment') {
+      return scope === 'order' && restriction.associacao_status === 'confirmed' &&
+        Boolean(restriction.manifesto_entrega_id) && Boolean(String(restriction.referencia_pedido || '').trim());
+    }
+    if (restriction.tipo === 'deadline') {
+      return scope === 'all_except_order' && restriction.associacao_status === 'confirmed' &&
+        Boolean(restriction.manifesto_entrega_id) && Boolean(String(restriction.referencia_pedido || '').trim());
+    }
+    return scope === 'manifesto';
+  }
+
+  return Object.freeze({ fold, clean, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, restrictionAssociationAudited, restrictionAssociationShapeValid });
 });
