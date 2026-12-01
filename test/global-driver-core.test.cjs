@@ -1,0 +1,270 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const core = require('../global-driver-core.js');
+
+const sampleObservation = '123 KM - RL TEST-RL - RT TEST-RT - GPX - FIORINO - PEDIDO 9000001 ENTREGA DIA 15/02/27 AS 8HS - ENTREGAR AS DEMAIS ATÉ AS 10:00 - KIT EPI OBRIGATORIO PARA MOTO E AJUDANTE SEMPRE, BOTAS/LUVAS/EPIS.';
+
+function edge(minutes, meters = minutes * 900) {
+  return { duration_seconds: `${minutes * 60}s`, distance_meters: meters };
+}
+
+function makeMatrix(minutes) {
+  return minutes.map((row) => row.map((value) => value === null ? null : edge(value)));
+}
+
+function routeInput(overrides = {}) {
+  const stops = [
+    { id: 'stop-a', address: 'Rua A, Rio de Janeiro/RJ', service_minutes: 15, window_start: '2027-02-15T08:00', window_end: '2027-02-15T08:00' },
+    { id: 'stop-b', address: 'Rua B, Rio de Janeiro/RJ', service_minutes: 15, deadline_at: '2027-02-15T10:00' }
+  ];
+  const minutes = [
+    [null, 15, 10],
+    [15, null, 10],
+    [10, 10, null]
+  ];
+  return {
+    origin: { address: 'Depósito, Rio de Janeiro/RJ' },
+    stops,
+    matrix: makeMatrix(minutes),
+    departureAt: '2027-02-15T07:30',
+    duty: { confirmed_by_admin: true, max_shift_minutes: 240, max_continuous_drive_minutes: 0, break_minutes: 0 },
+    restrictionsResolved: true,
+    ...overrides
+  };
+}
+
+test('observação de referência extrai pedido, agendamento, prazo, veículo e checklist sem reinterpretar códigos opacos', () => {
+  const parsed = core.parseOperationalNotes(sampleObservation);
+  assert.equal(parsed.order_number, '9000001');
+  assert.equal(parsed.appointment_at_local, '2027-02-15T08:00');
+  assert.equal(parsed.deadline_time, '10:00');
+  assert.equal(parsed.vehicle_type, 'FIORINO');
+  assert.match(parsed.original, /123 KM - RL TEST-RL - RT TEST-RT - GPX/);
+  const appointment = parsed.rules.find((rule) => rule.kind === 'appointment');
+  const deadline = parsed.rules.find((rule) => rule.kind === 'deadline');
+  const equipment = parsed.rules.find((rule) => rule.kind === 'safety_equipment');
+  assert.equal(appointment.association_status, 'unresolved');
+  assert.equal(appointment.order_number, '9000001');
+  assert.equal(deadline.scope, 'all_except_order');
+  assert.equal(deadline.time, '10:00');
+  assert.deepEqual(equipment.roles, ['motorista', 'ajudante']);
+  assert.ok(equipment.items.includes('botas'));
+  assert.ok(equipment.items.includes('luvas'));
+  assert.equal(parsed.warnings.length, 0);
+  assert.equal(parsed.rules.some((rule) => rule.kind === 'vehicle_context_review'), false);
+  assert.equal(parsed.requires_admin_confirmation, true);
+});
+
+test('não associa o pedido 9000001 a uma NF sem prova explícita por documento', () => {
+  const parsed = core.parseOperationalNotes(sampleObservation);
+  const rules = core.matchOrderRestrictions(parsed, [
+    { invoice_number: '9001001' },
+    { invoice_number: '9001002' }
+  ]);
+  assert.ok(rules.filter((rule) => ['appointment', 'deadline'].includes(rule.kind)).every((rule) => rule.association_status === 'unresolved'));
+  assert.ok(rules.filter((rule) => ['appointment', 'deadline'].includes(rule.kind)).every((rule) => rule.requires_admin_confirmation));
+});
+
+test('associação por pedido só é automática com ordem documental inequívoca para todas as entregas', () => {
+  const parsed = core.parseOperationalNotes(sampleObservation);
+  const rules = core.matchOrderRestrictions(parsed, [
+    { invoice_number: '9001001', order_number: '9000001', order_number_source: 'document_explicit' },
+    { invoice_number: '9001002', order_number: '5208906', order_number_source: 'document_explicit' }
+  ]);
+  const appointment = rules.find((rule) => rule.kind === 'appointment');
+  const deadline = rules.find((rule) => rule.kind === 'deadline');
+  assert.deepEqual(appointment.linked_invoice_numbers, ['9001001']);
+  assert.deepEqual(deadline.linked_invoice_numbers, ['9001002']);
+  assert.equal(deadline.excluded_invoice_number, '9001001');
+  assert.equal(deadline.requires_admin_confirmation, false);
+});
+
+test('uma linha sem pedido explícito mantém o prazo das demais entregas pendente', () => {
+  const parsed = core.parseOperationalNotes(sampleObservation);
+  const rules = core.matchOrderRestrictions(parsed, [
+    { invoice_number: '9001001', order_number: '9000001', order_number_source: 'document_explicit' },
+    { invoice_number: '9001002' }
+  ]);
+  assert.equal(rules.find((rule) => rule.kind === 'deadline').association_status, 'unresolved');
+});
+
+test('leitura espacial agrupa linhas por coordenada e mantém a ordem horizontal de colunas', () => {
+  const rows = core.groupPdfTextItems([
+    { str: 'NF 9001001', transform: [1, 0, 0, 1, 10, 100], width: 60 },
+    { str: 'FISIA', transform: [1, 0, 0, 1, 120, 100], width: 40 },
+    { str: 'Rua A', transform: [1, 0, 0, 1, 10, 80], width: 30 }
+  ]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].text, 'NF 9001001 FISIA');
+  assert.ok(rows[0].items[0].x < rows[0].items[1].x);
+});
+
+test('extrai somente NFs precedidas por rótulo explícito', () => {
+  assert.deepEqual(core.findExplicitInvoiceNumbers('MANIFESTO 77991; NF 9001001; NF Nº 9001002; 123 KM'), ['9001001', '9001002']);
+});
+
+test('extrai campos por coluna, separa cidade/endereço e confere os totais impressos', () => {
+  const row = (y, values) => ({ y, text: values.map(([, text]) => text).join(' '), items: values.map(([x, text]) => ({ x, text })) });
+  const lines = [
+    row(550, [[672.9, 'MANIFESTO']]),
+    row(533, [[681.3, 'Nº'], [701.5, '55555']]),
+    row(477, [[18, 'VEÍCULO'], [67.2, 'MOTORISTA'], [239.3, 'RG'], [321.3, 'TELEFONE'], [403.3, 'CELULAR'], [485.2, 'DATA'], [542.6, 'PREVISÃO PARTIDA']]),
+    row(466, [[18, 'ABC1D23'], [67.2, 'MOTORISTA EXEMPLO'], [485.2, '30/11/2026']]),
+    row(428, [[15, 'Tipo'], [63.6, 'Número'], [153.5, 'Data'], [243.3, 'Local'], [374.3, 'Endereço'], [505.4, 'Notas Fiscais'], [578.7, 'Volumes'], [620.5, 'Peso real'], [693.8, 'Peso taxado'], [767.2, 'Valor NF']]),
+    row(415, [[15, 'Frete'], [63.6, '/700101'], [153.5, '30/11/2026'], [243.3, 'DESTINATÁRIO EXEMPLO UM'], [374.3, 'Rio de Janeiro - RJ'], [545, '1234501'], [606, '2'], [669.9, '10,00'], [739.5, '12,00'], [800.6, '100,00']]),
+    row(405, [[243.3, 'COMPLEMENTO'], [374.3, 'RUA A, 10']]),
+    row(373, [[15, 'Frete'], [63.6, '/700102'], [153.5, '30/11/2026'], [243.3, 'DESTINATÁRIO EXEMPLO DOIS'], [374.3, 'Rio de Janeiro - RJ'], [548.8, '1234502'], [609.9, '1'], [673.7, '4,00'], [747.2, '5,00'], [806.2, '50,00']]),
+    row(363, [[374.3, 'RUA B, 20']]),
+    row(340, [[53, '2'], [606, '3'], [669.8, '14,00'], [739.4, '17,00'], [800.4, '150,00']]),
+    row(197, [[18, 'OBSERVAÇÕES OPERACIONAIS:'], [427.5, 'OBSERVAÇÕES FISCAIS:']]),
+    row(186, [[18, '- FIORINO - PEDIDO 9000001 ENTREGA DIA 15/02/27 AS 8HS - ENTREGAR AS']]),
+    row(176, [[18, 'DEMAIS ATÉ AS 10:00 - KIT EPI OBRIGATÓRIO PARA MOTO E AJUDANTE SEMPRE, BOTAS/LUVAS/EPIS']]),
+  ];
+  const header = core.extractManifestHeader(lines);
+  assert.equal(header.manifest_number, '55555');
+  assert.equal(header.issue_date, '2026-11-30');
+  assert.equal(header.driver_name, 'MOTORISTA EXEMPLO');
+  assert.equal(header.vehicle_plate, 'ABC1D23');
+  assert.equal(header.invoices.length, 2);
+  assert.equal(header.invoices[0].recipient, 'DESTINATÁRIO EXEMPLO UM COMPLEMENTO');
+  assert.equal(header.invoices[0].address, 'RUA A, 10');
+  assert.deepEqual([header.invoices[0].city, header.invoices[0].state], ['Rio de Janeiro', 'RJ']);
+  assert.equal(header.invoices[1].address, 'RUA B, 20');
+  assert.deepEqual(header.freight_numbers, [{ invoice_number: '1234501', freight_number: '700101' }, { invoice_number: '1234502', freight_number: '700102' }]);
+  assert.deepEqual(header.totals, { invoice_count: 2, volumes: 3, real_weight_kg: 14, taxed_weight_kg: 17, invoice_value: 150 });
+  assert.equal(header.totals_match, true);
+  assert.equal(header.original_observations, '- FIORINO - PEDIDO 9000001 ENTREGA DIA 15/02/27 AS 8HS - ENTREGAR AS\nDEMAIS ATÉ AS 10:00 - KIT EPI OBRIGATÓRIO PARA MOTO E AJUDANTE SEMPRE, BOTAS/LUVAS/EPIS');
+  const parsed = core.parseOperationalNotes(header.original_observations);
+  assert.equal(parsed.appointment_at_local, '2027-02-15T08:00');
+  assert.equal(parsed.deadline_time, '10:00');
+  assert.deepEqual(parsed.rules.find((rule) => rule.kind === 'safety_equipment').roles, ['motorista', 'ajudante']);
+  assert.equal(parsed.rules.some((rule) => rule.kind === 'vehicle_context_review'), false);
+  assert.equal(parsed.rules.find((rule) => rule.kind === 'appointment').association_status, 'unresolved');
+});
+
+test('converte horário local do negócio para UTC sem depender do fuso do computador', () => {
+  assert.equal(core.businessEpoch('2027-02-15T08:00'), Date.parse('2027-02-15T11:00:00Z'));
+});
+
+test('gera uma sequência que atende o compromisso das 08h e conclui a outra parada até 10h', () => {
+  const result = core.solveRoute(routeInput());
+  assert.equal(result.feasible, true);
+  assert.deepEqual(result.sequence, ['stop-a', 'stop-b']);
+  assert.equal(result.arrivals[0].service_start_at, '2027-02-15T11:00:00.000Z');
+  assert.equal(result.arrivals[1].completion_at, '2027-02-15T11:40:00.000Z');
+});
+
+test('bloqueia liberação quando uma associação obrigatória está pendente', () => {
+  const result = core.solveRoute(routeInput({ restrictionsResolved: false }));
+  assert.equal(result.feasible, false);
+  assert.equal(result.blocked, true);
+  assert.match(result.blockers.join(' '), /restrições operacionais obrigatórias pendentes/);
+});
+
+test('bloqueia rota sem jornada explicitamente confirmada e sem tempo de atendimento', () => {
+  const input = routeInput({ duty: { max_shift_minutes: 240, max_continuous_drive_minutes: 0, break_minutes: 0 } });
+  input.stops[0].service_minutes = undefined;
+  const result = core.solveRoute(input);
+  assert.equal(result.blocked, true);
+  assert.ok(result.blockers.some((item) => item.includes('Confirme os limites de jornada')));
+  assert.ok(result.blockers.some((item) => item.includes('tempo de atendimento')));
+});
+
+test('descanso só é inserido em parada marcada como local permitido', () => {
+  const input = routeInput({
+    stops: [
+      { id: 'a', address: 'Rua A', service_minutes: 0, rest_allowed: true },
+      { id: 'b', address: 'Rua B', service_minutes: 0 }
+    ],
+    matrix: makeMatrix([[null, 10, 10], [10, null, 10], [10, 10, null]]),
+    duty: { confirmed_by_admin: true, max_shift_minutes: 120, max_continuous_drive_minutes: 15, break_minutes: 15 }
+  });
+  const result = core.solveRoute(input);
+  assert.equal(result.feasible, true);
+  assert.equal(result.pauses.length, 1);
+  input.stops[0].rest_allowed = false;
+  const blocked = core.solveRoute(input);
+  assert.equal(blocked.feasible, false);
+});
+
+test('bloqueia trecho individual maior que a direção contínua máxima mesmo se a origem permitir descanso', () => {
+  const input = routeInput({
+    origin: { address: 'Depósito, Rio de Janeiro/RJ', rest_allowed: true },
+    stops: [
+      { id: 'a', address: 'Rua A', service_minutes: 0, rest_allowed: true },
+      { id: 'b', address: 'Rua B', service_minutes: 0, rest_allowed: true }
+    ],
+    matrix: makeMatrix([[null, 60, 60], [60, null, 10], [60, 10, null]]),
+    duty: { confirmed_by_admin: true, max_shift_minutes: 240, max_continuous_drive_minutes: 30, break_minutes: 30 }
+  });
+  assert.equal(core.solveRoute(input).feasible, false);
+  const fixed = core.evaluateSequence({ ...input, sequence: ['a', 'b'] });
+  assert.equal(fixed.feasible, false);
+  assert.ok(fixed.violations.some((item) => item.kind === 'rest_not_available' && /trecho.*excede sozinho/i.test(item.message)));
+});
+
+test('recusa janelas invertidas e matriz com trecho ausente', () => {
+  const inverted = routeInput();
+  inverted.stops[0].window_start = '2027-02-15T09:00';
+  assert.equal(core.solveRoute(inverted).blocked, true);
+  const missingEdge = routeInput();
+  missingEdge.matrix[0][1] = null;
+  assert.equal(core.solveRoute(missingEdge).blocked, true);
+});
+
+test('reordenação exige exatamente as mesmas paradas e mantém concluídas na posição original', () => {
+  assert.equal(core.evaluateReorder(['done', 'a', 'b'], ['done', 'b', 'a'], ['done']).ok, true);
+  const movedCompleted = core.evaluateReorder(['done', 'a', 'b'], ['a', 'done', 'b'], ['done']);
+  assert.equal(movedCompleted.ok, false);
+  const omitted = core.evaluateReorder(['a', 'b'], ['a'], []);
+  assert.equal(omitted.ok, false);
+});
+
+test('avalia exatamente a sequência proposta sem reordenar silenciosamente as paradas', () => {
+  const input = routeInput();
+  const safe = core.evaluateSequence({ ...input, sequence: ['stop-a', 'stop-b'] });
+  assert.equal(safe.feasible, true);
+  assert.deepEqual(safe.sequence, ['stop-a', 'stop-b']);
+  const reordered = core.evaluateSequence({ ...input, sequence: ['stop-b', 'stop-a'] });
+  assert.equal(reordered.feasible, false);
+  assert.ok(reordered.violations.some((item) => item.kind === 'appointment_missed'));
+});
+
+test('avaliação fixa mantém as entregas e não presume que uma matriz ausente seja segura', () => {
+  const input = routeInput({ sequence: ['stop-a', 'stop-b'] });
+  input.matrix[0][1] = null;
+  const result = core.evaluateSequence(input);
+  assert.equal(result.feasible, false);
+  assert.equal(result.blocked, true);
+  assert.match(result.blockers.join(' '), /matriz incompleta|Deslocamento indisponível/);
+});
+
+test('deduplica documentos somente por SHA-256 válido', () => {
+  const hash = 'a'.repeat(64);
+  assert.equal(core.duplicateByHash([{ source_sha256: hash }], hash.toUpperCase()), true);
+  assert.equal(core.duplicateByHash([{ source_sha256: 'not-a-hash' }], 'not-a-hash'), false);
+});
+
+test('GPS para reordenação exige ciência de estacionamento, velocidade conhecida, precisão e atualização', () => {
+  const now = Date.parse('2027-02-15T12:00:00.000Z');
+  const location = { latitude: -22.9, longitude: -43.2, accuracy_m: 8, speed_mps: 0, captured_at: new Date(now - 1000).toISOString() };
+  assert.equal(core.validateParkedLocation(location, true, now).ok, true);
+  assert.equal(core.validateParkedLocation(location, false, now).status, 400);
+  assert.equal(core.validateParkedLocation({ ...location, speed_mps: null }, true, now).ok, false);
+  assert.equal(core.validateParkedLocation({ ...location, speed_mps: 0.6 }, true, now).ok, false);
+  assert.equal(core.validateParkedLocation({ ...location, speed_mps: 2 }, true, now).ok, false);
+  assert.equal(core.validateParkedLocation({ ...location, accuracy_m: 26 }, true, now).ok, false);
+  assert.equal(core.validateParkedLocation({ ...location, accuracy_m: 101 }, true, now).ok, false);
+  assert.equal(core.validateParkedLocation({ ...location, captured_at: new Date(now - 60000).toISOString() }, true, now).ok, false);
+  assert.equal(core.validateParkedLocation({ ...location, captured_at: new Date(now + 1000).toISOString() }, true, now).ok, false);
+});
+
+test('rota fixa bloqueia janela obrigatória impossível sem trocar silenciosamente a sequência', () => {
+  const input = routeInput({ sequence: ['stop-b', 'stop-a'] });
+  const result = core.evaluateSequence(input);
+  assert.equal(result.feasible, false);
+  assert.ok(result.violations.some((item) => item.kind === 'appointment_missed'));
+  assert.deepEqual(result.sequence, ['stop-b', 'stop-a']);
+});

@@ -681,8 +681,10 @@ async function abrirComprovante(id){
  else if(x.assinatura_path){assAtual.textContent='Não foi possível abrir a assinatura. Verifique a política de leitura do Storage.'}
 }
 function fecharComprovante(){document.getElementById('proofModal').classList.add('hidden');document.body.classList.remove('sig-open')}
-
 function esc(v=''){return String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
+window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get motoristas(){return motoristasCache},get entregas(){return entregasCache},get navigationActive(){return navAtiva},get session(){return sb.auth.getSession()},show,carregarEntregas,carregarUsuarios};
 (async()=>{let {data}=await sb.auth.getSession();if(data.session)await iniciar(data.session.user)})();
 </script>
+<script src="global-driver-core.js"></script>
+<script src="global-driver-manifests.js"></script>
 </body></html>

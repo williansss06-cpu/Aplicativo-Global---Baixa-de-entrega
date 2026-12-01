@@ -1,0 +1,511 @@
+import { createClient } from "npm:@supabase/supabase-js@2.57.0";
+// @ts-ignore O arquivo é compartilhado de forma idêntica com o núcleo usado no navegador.
+import "./global-driver-core.js";
+
+const CORE = (globalThis as any).GlobalDriverCore;
+const MAX_PDF_BYTES = 20 * 1024 * 1024;
+const PROJECT_URL = Deno.env.get("SUPABASE_URL") || "https://gdlgceoliupjinkgunxe.supabase.co";
+const ALLOWED_ORIGINS = new Set([
+  "https://williansss06-cpu.github.io",
+  "http://localhost:5500",
+  "http://127.0.0.1:5500",
+]);
+
+function response(req: Request, body: unknown, status = 200) {
+  const origin = req.headers.get("Origin") || "";
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Headers": "authorization,apikey,content-type,x-client-info,x-supabase-api-version",
+    "Access-Control-Allow-Methods": "POST,OPTIONS",
+    "Access-Control-Max-Age": "86400",
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Vary": "Origin",
+  };
+  if (ALLOWED_ORIGINS.has(origin)) headers["Access-Control-Allow-Origin"] = origin;
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+function fail(message: string, status = 400) {
+  return { error: message, status };
+}
+
+function uuid(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+function hashHex(buffer: ArrayBuffer) {
+  return [...new Uint8Array(buffer)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+async function authenticate(req: Request, adminRequired = false) {
+  const jwt = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
+  if (!jwt) throw Object.assign(new Error("Autenticação obrigatória"), { status: 401 });
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!serviceKey) throw Object.assign(new Error("Backend não configurado"), { status: 503 });
+  const db = createClient(PROJECT_URL, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const { data: authData, error: authError } = await db.auth.getUser(jwt);
+  if (authError || !authData.user) throw Object.assign(new Error("Sessão inválida"), { status: 401 });
+  const { data: profile, error: profileError } = await db.from("global_entrega_usuarios")
+    .select("user_id,nome,perfil,ativo,placa").eq("user_id", authData.user.id).maybeSingle();
+  if (profileError || !profile || profile.ativo !== true || !["admin", "motorista"].includes(profile.perfil)) {
+    throw Object.assign(new Error("Perfil inativo ou não autorizado"), { status: 403 });
+  }
+  if (adminRequired && profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
+  return { db, user: authData.user, profile };
+}
+
+async function jsonBody(req: Request) {
+  const length = Number(req.headers.get("Content-Length") || "0");
+  if (length > 1_000_000) throw Object.assign(new Error("Solicitação excede o limite permitido"), { status: 413 });
+  const bytes = await req.arrayBuffer();
+  if (bytes.byteLength > 1_000_000) throw Object.assign(new Error("Solicitação excede o limite permitido"), { status: 413 });
+  const body = await (async () => { try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { return null; } })();
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw Object.assign(new Error("JSON inválido"), { status: 400 });
+  return body as Record<string, any>;
+}
+
+async function loadManifest(db: any, id: string) {
+  const { data, error } = await db.from("global_manifestos").select("*").eq("id", id).maybeSingle();
+  if (error) throw Object.assign(new Error("Falha ao consultar manifesto"), { status: 500 });
+  if (!data) throw Object.assign(new Error("Manifesto não encontrado"), { status: 404 });
+  return data;
+}
+
+async function authorizeManifest(db: any, profile: any, id: string) {
+  if (!uuid(id)) throw Object.assign(new Error("Identificador inválido"), { status: 400 });
+  const manifest = await loadManifest(db, id);
+  if (profile.perfil !== "admin" && manifest.motorista_id !== profile.user_id) throw Object.assign(new Error("Manifesto não atribuído a este motorista"), { status: 404 });
+  if (profile.perfil !== "admin" && !["released", "in_progress", "completed"].includes(manifest.status)) throw Object.assign(new Error("Manifesto indisponível"), { status: 404 });
+  return manifest;
+}
+
+async function detail(db: any, manifest: any, includePdf = false, adminView = false) {
+  const [stops, invoices, restrictions, routes, changes, audit] = await Promise.all([
+    db.from("global_manifesto_paradas").select("*").eq("manifesto_id", manifest.id).order("sequencia"),
+    db.from("global_manifesto_entregas").select("*").eq("manifesto_id", manifest.id).order("criado_em"),
+    db.from("global_manifesto_restricoes").select("*").eq("manifesto_id", manifest.id).order("criado_em"),
+    db.from("global_manifesto_rotas").select("*").eq("manifesto_id", manifest.id).order("versao", { ascending: false }),
+    db.from("global_manifesto_alteracoes").select("*").eq("manifesto_id", manifest.id).order("criado_em", { ascending: false }),
+    db.from("global_manifesto_rota_auditoria").select("*").eq("manifesto_id", manifest.id).order("registrado_em", { ascending: false }).limit(100),
+  ]);
+  for (const r of [stops, invoices, restrictions, routes, changes, audit]) if (r.error) throw Object.assign(new Error("Falha ao consultar dados do manifesto"), { status: 500 });
+  const invoiceRows = invoices.data || [];
+  const deliveryIds = invoiceRows.map((item: any) => item.entrega_id).filter(Boolean);
+  let deliveryStatus: Record<string, { status: string; completed_at: string | null }> = {};
+  if (deliveryIds.length) {
+    const { data, error } = await db.from("global_entregas").select("id,status,confirmado,entregue_em").in("id", deliveryIds);
+    if (error) throw Object.assign(new Error("Falha ao consultar o progresso das entregas"), { status: 500 });
+    deliveryStatus = Object.fromEntries((data || []).map((row: any) => [row.id, { status: row.status, completed_at: row.entregue_em }]));
+  }
+  const safeManifest = { ...manifest };
+  if (!includePdf) {
+    delete safeManifest.caminho_pdf;
+    delete safeManifest.hash_pdf;
+    delete safeManifest.cabecalho_extraido;
+    delete safeManifest.criado_por;
+  }
+  const stopRows = stops.data || [];
+  const routeRows = routes.data || [];
+  const changeRows = changes.data || [];
+  const restrictionRows = restrictions.data || [];
+  return {
+    manifest: safeManifest,
+    stops: adminView ? stopRows : stopRows.map((s: any) => ({ id: s.id, sequencia: s.sequencia, destinatario: s.destinatario, endereco: s.endereco, cidade: s.cidade, uf: s.uf, latitude: s.latitude, longitude: s.longitude, minutos_atendimento: s.minutos_atendimento, janela_inicio: s.janela_inicio, janela_fim: s.janela_fim, prazo_ate: s.prazo_ate, parada_descanso_permitida: s.parada_descanso_permitida })),
+    invoices: invoiceRows.map((item: any) => {
+      const progress = item.entrega_id ? deliveryStatus[item.entrega_id] : null;
+      return { ...(adminView ? item : { id: item.id, parada_id: item.parada_id, numero_nf: item.numero_nf, serie: item.serie, destinatario: item.destinatario, endereco: item.endereco, cidade: item.cidade, uf: item.uf, volumes: item.volumes, peso_real_kg: item.peso_real_kg, peso_taxado_kg: item.peso_taxado_kg, entrega_id: item.entrega_id }), delivery_status: progress?.status || (item.entrega_id ? "pendente" : "not_released"), delivery_completed_at: progress?.completed_at || null };
+    }),
+    restrictions: adminView ? restrictionRows : restrictionRows.map((r: any) => ({ id: r.id, parada_id: r.parada_id, manifesto_entrega_id: r.manifesto_entrega_id, tipo: r.tipo, escopo: r.escopo, referencia_pedido: r.referencia_pedido, obrigatoria: r.obrigatoria, associacao_status: r.associacao_status, regra: r.regra, evidencia_original: r.evidencia_original })),
+    routes: adminView ? routeRows : routeRows.map((r: any) => ({ id: r.id, versao: r.versao, status: r.status, sequencia: r.sequencia, chegadas: r.chegadas, metricas: r.metricas, fonte: r.fonte, trafego_considerado: r.trafego_considerado, calculada_em: r.calculada_em })),
+    changes: adminView ? changeRows : changeRows.map((c: any) => ({ id: c.id, sequencia_original: c.sequencia_original, sequencia_proposta: c.sequencia_proposta, motivo: c.motivo, motivo_detalhe: c.motivo_detalhe, ciente: c.ciente, observacoes_apresentadas: c.observacoes_apresentadas, impacto_sla: c.impacto_sla, requer_aprovacao: c.requer_aprovacao, status: c.status, resultado: c.resultado, criado_em: c.criado_em, decidido_em: c.decidido_em })),
+    audit: adminView ? audit.data || [] : [],
+  };
+}
+
+function routeStops(detailData: any) {
+  const byStop = new Map((detailData.stops || []).map((s: any) => [s.id, s]));
+  return (detailData.invoices || []).map((invoice: any) => invoice);
+}
+
+function normalizeStops(detailData: any) {
+  return (detailData.stops || []).map((s: any) => ({
+    id: s.id,
+    address: [s.endereco, s.cidade, s.uf, "Brasil"].filter(Boolean).join(", "),
+    service_minutes: s.minutos_atendimento,
+    window_start: s.janela_inicio,
+    window_end: s.janela_fim,
+    deadline_at: s.prazo_ate,
+    rest_allowed: s.parada_descanso_permitida,
+  }));
+}
+
+function restrictionsResolved(detailData: any) {
+  return (detailData.restrictions || []).every((r: any) => !r.obrigatoria || (
+    ["confirmed", "matched_from_document", "not_applicable"].includes(r.associacao_status) &&
+    (!["order", "all_except_order"].includes(r.escopo) || !!r.manifesto_entrega_id)
+  ));
+}
+
+function routeDocument(result: any, trafficAware = true) {
+  return {
+    feasible: result.feasible === true,
+    source: "google_routes_api",
+    sequence: result.sequence || [],
+    arrivals: result.arrivals || [],
+    geometry: result.geometry || null,
+    traffic_aware: trafficAware,
+    metrics: {
+      distance_meters: result.distance_meters ?? null,
+      estimated_completion_at: result.estimated_completion_at ?? null,
+      legs: result.legs || [],
+      pauses: result.pauses || [],
+      violations: result.violations || [],
+      blockers: result.blockers || [],
+      map_warning: result.map_warning || null,
+      geometry: result.geometry || null,
+      exhaustive: result.exhaustive ?? null,
+      optimality_guaranteed: result.optimality_guaranteed ?? null,
+    },
+  };
+}
+
+async function matrixFor(points: any[], departureAt: string) {
+  const apiKey = Deno.env.get("GLOBAL_GOOGLE_MAPS_SERVER_KEY");
+  if (!apiKey) throw Object.assign(new Error("Integração Google Routes não configurada no servidor"), { status: 503 });
+  const n = points.length;
+  if (n < 2 || n > 25 || n * n > 625) throw Object.assign(new Error("A rota excede o limite operacional de 24 paradas"), { status: 400 });
+  const waypoint = (point: any) => point.location
+    ? { location: { latLng: { latitude: Number(point.location.latitude), longitude: Number(point.location.longitude) } } }
+    : { address: point.address };
+  const requestBody = {
+    origins: points.map((point) => ({ waypoint: waypoint(point) })),
+    destinations: points.map((point) => ({ waypoint: waypoint(point) })),
+    travelMode: "DRIVE",
+    routingPreference: "TRAFFIC_AWARE",
+    departureTime: departureAt,
+    languageCode: "pt-BR",
+    units: "METRIC",
+  };
+  const resp = await fetch("https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Goog-Api-Key": apiKey, "X-Goog-FieldMask": "originIndex,destinationIndex,status,condition,distanceMeters,duration,staticDuration" },
+    body: JSON.stringify(requestBody),
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!resp.ok) throw Object.assign(new Error("Google Routes não conseguiu calcular a matriz"), { status: 502 });
+  const elements = await resp.json().catch(() => null);
+  if (!Array.isArray(elements)) throw Object.assign(new Error("Resposta inválida do Google Routes"), { status: 502 });
+  const matrix = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => i === j ? { distance_meters: 0, duration_seconds: 0, static_duration_seconds: 0 } : null));
+  for (const item of elements) {
+    const i = Number(item.originIndex), j = Number(item.destinationIndex);
+    if (!Number.isInteger(i) || !Number.isInteger(j) || i < 0 || j < 0 || i >= n || j >= n || i === j) continue;
+    if (item.status?.code === 0 && item.condition === "ROUTE_EXISTS" && item.distanceMeters != null && item.duration) {
+      matrix[i][j] = { distance_meters: Number(item.distanceMeters), duration_seconds: item.duration, static_duration_seconds: item.staticDuration || null };
+    }
+  }
+  return matrix;
+}
+
+async function routeGeometry(origin: any, stops: any[], sequence: string[], departureAt: string) {
+  const apiKey = Deno.env.get("GLOBAL_GOOGLE_MAPS_SERVER_KEY");
+  if (!apiKey) throw new Error("Integração Google Routes não configurada no servidor");
+  const byId = new Map(stops.map((stop: any) => [String(stop.id), stop]));
+  const ordered = sequence.map((id) => byId.get(String(id)));
+  if (ordered.some((stop) => !stop)) throw new Error("Sequência de paradas inválida para desenhar a rota");
+  const waypoint = (point: any) => point.location
+    ? { location: { latLng: { latitude: Number(point.location.latitude), longitude: Number(point.location.longitude) } } }
+    : { address: point.address };
+  const requestBody = {
+    origin: waypoint(origin),
+    destination: waypoint({ address: ordered[ordered.length - 1].address }),
+    intermediates: ordered.slice(0, -1).map((stop: any) => waypoint({ address: stop.address })),
+    travelMode: "DRIVE",
+    routingPreference: "TRAFFIC_AWARE",
+    departureTime: departureAt,
+    polylineQuality: "HIGH_QUALITY",
+    polylineEncoding: "ENCODED_POLYLINE",
+    languageCode: "pt-BR",
+    units: "METRIC",
+  };
+  const resp = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Goog-Api-Key": apiKey, "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline,routes.legs.endLocation" },
+    body: JSON.stringify(requestBody),
+    signal: AbortSignal.timeout(25_000),
+  });
+  if (!resp.ok) throw new Error("Google Routes não retornou geometria para o mapa");
+  const payload = await resp.json().catch(() => null);
+  const route = payload?.routes?.[0];
+  if (!route?.polyline?.encodedPolyline) throw new Error("Google Routes retornou geometria vazia");
+  const legPoints = (route.legs || []).map((leg: any) => leg.endLocation?.latLng).filter((point: any) =>
+    Number.isFinite(Number(point?.latitude)) && Number.isFinite(Number(point?.longitude))
+  ).map((point: any) => ({ latitude: Number(point.latitude), longitude: Number(point.longitude) }));
+  return { encoded_polyline: route.polyline.encodedPolyline, leg_points: legPoints, distance_meters: route.distanceMeters ?? null, duration: route.duration ?? null };
+}
+
+async function calculate(db: any, manifest: any, detailData: any, options: any = {}) {
+  const stops = normalizeStops(detailData);
+  const fixed = Array.isArray(options.sequence) ? options.sequence.map(String) : null;
+  const depart = options.departure_at || manifest.partida_em;
+  const origin = options.origin || { address: manifest.endereco_origem };
+  const orderedStops = fixed ? stops : stops;
+  if (!depart) return { result: { feasible: false, blocked: true, blockers: ["Horário de partida não confirmado"], sequence: [], arrivals: [] }, trafficAware: false };
+  if (stops.length > 24) return { result: { feasible: false, blocked: true, blockers: ["A rota excede 24 paradas"], sequence: [], arrivals: [] }, trafficAware: false };
+  const points = [origin, ...orderedStops.map((s: any) => ({ address: s.address }))];
+  const matrix = await matrixFor(points, depart);
+  const duty = { ...(manifest.jornada || {}), confirmed_by_admin: manifest.jornada_confirmada === true };
+  const base = { origin, stops, matrix, departureAt: depart, duty, restrictionsResolved: restrictionsResolved(detailData) };
+  const result = fixed ? CORE.evaluateSequence({ ...base, sequence: fixed }) : CORE.solveRoute(base);
+  let geometry: any = null;
+  if (result.feasible && result.sequence?.length) {
+    try { geometry = await routeGeometry(origin, stops, result.sequence, depart); }
+    catch { result.map_warning = "Não foi possível obter a geometria da rota; as previsões por matriz continuam identificadas como estimativas."; }
+  }
+  if (geometry) result.geometry = geometry;
+  return { result, trafficAware: true, matrix };
+}
+
+function marginRisk(result: any, detailData: any, baseline: any) {
+  if (result.blocked) return "unknown";
+  if ((result.violations || []).some((v: any) => ["appointment_missed", "deadline_missed", "shift_exceeded", "rest_not_available"].includes(v.kind))) return "mandatory_violation";
+  const prior = new Map((baseline?.chegadas || []).map((a: any) => [a.stop_id, Date.parse(a.completion_at || a.arrival_at)]));
+  const byId = new Map((detailData.stops || []).map((s: any) => [s.id, s]));
+  let atRisk = false;
+  for (const eta of result.arrivals || []) {
+    const previous = prior.get(eta.stop_id);
+    const next = Date.parse(eta.completion_at);
+    if (Number.isFinite(previous as number) && next - (previous as number) > 15 * 60_000) atRisk = true;
+    const stop: any = byId.get(eta.stop_id);
+    for (const boundary of [stop?.janela_fim, stop?.prazo_ate].filter(Boolean)) {
+      const slack = Date.parse(boundary) - next;
+      if (slack < 15 * 60_000) atRisk = true;
+    }
+  }
+  return atRisk ? "at_risk" : "no_impact";
+}
+
+function requireParkedLocation(body: any) {
+  const checked = CORE.validateParkedLocation(body?.location, body?.parked_confirmed, Date.now());
+  if (!checked.ok) throw Object.assign(new Error(checked.reason), { status: checked.status });
+  return checked.location;
+}
+
+async function uploadPdf(db: any, req: Request, user: any) {
+  const form = await req.formData();
+  const file = form.get("file");
+  const manifestoId = form.get("manifest_id");
+  if (!(file instanceof File) || file.size < 5 || file.size > MAX_PDF_BYTES || !uuid(manifestoId)) throw Object.assign(new Error("PDF inválido ou maior que 20 MB"), { status: 400 });
+  const bytes = await file.arrayBuffer();
+  const signature = new TextDecoder().decode(bytes.slice(0, 5));
+  if (signature !== "%PDF-") throw Object.assign(new Error("O arquivo enviado não é um PDF válido"), { status: 415 });
+  const sha = hashHex(await crypto.subtle.digest("SHA-256", bytes));
+  const { data: bucket, error: bucketError } = await db.storage.getBucket("global-entregas");
+  if (bucketError || !bucket || bucket.public !== false) throw Object.assign(new Error("O Storage não está privado ou indisponível"), { status: 503 });
+  const path = `manifestos/${manifestoId}/${sha}.pdf`;
+  const { error } = await db.storage.from("global-entregas").upload(path, new Uint8Array(bytes), { contentType: "application/pdf", upsert: false, cacheControl: "0" });
+  if (error) throw Object.assign(new Error(error.message.includes("Duplicate") ? "Documento já enviado" : "Não foi possível armazenar o manifesto"), { status: 409 });
+  return { path, sha256: sha, manifest_id: manifestoId, uploaded_by: user.id };
+}
+
+async function removeUploadedPdf(db: any, path: unknown) {
+  if (typeof path === "string" && /^manifestos\/[0-9a-f-]{36}\/[a-f0-9]{64}\.pdf$/i.test(path)) {
+    await db.storage.from("global-entregas").remove([path]).catch(() => null);
+  }
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return response(req, {} , 204);
+  if (req.method !== "POST") return response(req, { error: "Método não permitido" }, 405);
+  if (!ALLOWED_ORIGINS.has(req.headers.get("Origin") || "")) return response(req, { error: "Origem não autorizada" }, 403);
+  let uploadedPath: string | null = null;
+  try {
+    const action = req.headers.get("Content-Type")?.toLowerCase().includes("multipart/form-data") ? "upload-pdf" : "";
+    const { db, user, profile } = await authenticate(req, action === "upload-pdf");
+    if (action === "upload-pdf") {
+      const uploaded = await uploadPdf(db, req, user);
+      uploadedPath = uploaded.path;
+      return response(req, { ok: true, ...uploaded });
+    }
+    const body = await jsonBody(req);
+    const op = String(body.action || "");
+
+    if (op === "list") {
+      const columns = "id,numero_manifesto,data_emissao,motorista_id,motorista_nome,placa,tipo_veiculo,numero_frete,status,versao_rota,criado_em,liberado_em,iniciado_em,observacoes_originais,totais,entregas_total,entregas_concluidas" + (profile.perfil === "admin" ? ",hash_pdf" : "");
+      const pageLimit = Math.min(250, Math.max(1, Number.isInteger(Number(body.limit)) ? Number(body.limit) : 250));
+      const offset = Math.min(100_000, Math.max(0, Number.isInteger(Number(body.offset)) ? Number(body.offset) : 0));
+      let query = db.from("global_manifestos").select(columns).order("criado_em", { ascending: false }).range(offset, offset + pageLimit);
+      if (profile.perfil !== "admin") query = query.eq("motorista_id", user.id).in("status", ["released", "in_progress", "completed"]);
+      const { data, error } = await query;
+      if (error) throw Object.assign(new Error("Falha ao listar manifestos"), { status: 500 });
+      const pendingLimit = Math.min(250, Math.max(1, Number.isInteger(Number(body.pending_limit)) ? Number(body.pending_limit) : 250));
+      const pendingOffset = Math.min(100_000, Math.max(0, Number.isInteger(Number(body.pending_offset)) ? Number(body.pending_offset) : 0));
+      const { data: pending, error: pendingError } = profile.perfil === "admin"
+        ? await db.from("global_manifesto_alteracoes").select("id,manifesto_id,motorista_id,motivo,motivo_detalhe,impacto_sla,status,criado_em,sequencia_original,sequencia_proposta").in("status", ["pending_approval", "applied_with_warning"]).order("criado_em", { ascending: true }).range(pendingOffset, pendingOffset + pendingLimit)
+        : { data: [], error: null };
+      if (pendingError) throw Object.assign(new Error("Falha ao listar solicitações de alteração"), { status: 500 });
+      const manifestRows = data || [];
+      const pendingRows = pending || [];
+      return response(req, { manifests: manifestRows.slice(0, pageLimit), manifests_has_more: manifestRows.length > pageLimit, manifests_next_offset: offset + pageLimit,
+        pending_changes: pendingRows.slice(0, pendingLimit), pending_has_more: pendingRows.length > pendingLimit, pending_next_offset: pendingOffset + pendingLimit });
+    }
+
+    if (op === "create-draft") {
+      if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
+      const p = body.manifest;
+      if (!p || typeof p !== "object" || Array.isArray(p) || !uuid(p.id) || !/^[a-f0-9]{64}$/.test(String(p.source_sha256 || "")) || p.source_pdf_path !== `manifestos/${p.id}/${p.source_sha256}.pdf`) throw Object.assign(new Error("Documento ou caminho de PDF inválido"), { status: 400 });
+      const { data: previousManifest, error: previousError } = await db.from("global_manifestos").select("hash_pdf,caminho_pdf").eq("id", p.id).maybeSingle();
+      if (previousError) throw Object.assign(new Error("Não foi possível validar o PDF já associado ao rascunho"), { status: 500 });
+      const cleanupCandidate = !(previousManifest?.hash_pdf === p.source_sha256 && previousManifest?.caminho_pdf === p.source_pdf_path);
+      const { data: pdf, error: pdfError } = await db.storage.from("global-entregas").download(p.source_pdf_path);
+      if (pdfError || !pdf) {
+        if (cleanupCandidate) await removeUploadedPdf(db, p.source_pdf_path);
+        throw Object.assign(new Error("O PDF original não foi localizado no Storage privado"), { status: 400 });
+      }
+      if (pdf.size < 5 || pdf.size > MAX_PDF_BYTES) {
+        if (cleanupCandidate) await removeUploadedPdf(db, p.source_pdf_path);
+        throw Object.assign(new Error("O PDF original excede o limite permitido"), { status: 413 });
+      }
+      const pdfBytes = await pdf.arrayBuffer();
+      if (new TextDecoder().decode(pdfBytes.slice(0, 5)) !== "%PDF-" || hashHex(await crypto.subtle.digest("SHA-256", pdfBytes)) !== p.source_sha256) {
+        if (cleanupCandidate) await removeUploadedPdf(db, p.source_pdf_path);
+        throw Object.assign(new Error("A integridade do PDF original não corresponde ao hash informado"), { status: 409 });
+      }
+      const { data, error } = await db.rpc("global_manifesto_salvar_rascunho", { p_ator: user.id, p_payload: p });
+      if (error) {
+        if (cleanupCandidate) await removeUploadedPdf(db, p.source_pdf_path);
+        throw Object.assign(new Error(error.message.includes("duplicate key") ? "Este documento já foi importado" : "Não foi possível salvar o rascunho; revise campos e duplicidade"), { status: 409 });
+      }
+      return response(req, { id: data, status: "draft" });
+    }
+
+    if (op === "get") {
+      const manifest = await authorizeManifest(db, profile, String(body.id || ""));
+      const isAdmin = profile.perfil === "admin";
+      const result = await detail(db, manifest, isAdmin, isAdmin);
+      if (profile.perfil === "admin" && body.include_pdf === true) {
+        const { data, error } = await db.storage.from("global-entregas").createSignedUrl(manifest.caminho_pdf, 300);
+        if (error) throw Object.assign(new Error("Não foi possível emitir acesso temporário ao PDF"), { status: 500 });
+        result.manifest.pdf_signed_url = data.signedUrl;
+      }
+      return response(req, result);
+    }
+
+    if (op === "start-manifest") {
+      if (profile.perfil !== "motorista") throw Object.assign(new Error("Somente o motorista atribuído pode iniciar o manifesto"), { status: 403 });
+      const manifest = await authorizeManifest(db, profile, String(body.id || ""));
+      const { data, error } = await db.rpc("global_manifesto_iniciar", { p_ator: user.id, p_manifesto: manifest.id });
+      if (error) throw Object.assign(new Error("O manifesto não pôde ser iniciado"), { status: 409 });
+      return response(req, { ok: true, started: data });
+    }
+
+    if (op === "calculate-route" || op === "save-route") {
+      if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
+      const manifest = await authorizeManifest(db, profile, String(body.id || ""));
+      if (!["draft", "planned"].includes(manifest.status)) throw Object.assign(new Error("Somente rascunhos podem ser roteirizados"), { status: 409 });
+      const data = await detail(db, manifest, false, true);
+      const { result, trafficAware } = await calculate(db, manifest, data, { sequence: body.sequence });
+      if (op === "calculate-route" || !result.feasible) return response(req, { route: routeDocument(result, trafficAware), blockers: result.blockers || [] }, result.feasible ? 200 : 422);
+      const route = routeDocument(result, trafficAware);
+      const { data: routeId, error } = await db.rpc("global_manifesto_planejar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: route });
+      if (error) throw Object.assign(new Error("A rota calculada não pôde ser salva; revise o checklist e as restrições"), { status: 409 });
+      return response(req, { route, route_id: routeId, status: "planned" });
+    }
+
+    if (op === "release") {
+      if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
+      const manifest = await authorizeManifest(db, profile, String(body.id || ""));
+      if (!uuid(body.route_id)) throw Object.assign(new Error("Rota atual obrigatória"), { status: 400 });
+      const { data, error } = await db.rpc("global_manifesto_liberar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: body.route_id });
+      if (error) throw Object.assign(new Error("Liberação recusada; revise restrições, duplicidades e checklist"), { status: 409 });
+      return response(req, { ok: true, released_invoices: data });
+    }
+
+    if (op === "preview-reorder") {
+      if (profile.perfil !== "motorista") throw Object.assign(new Error("A prévia de reordenação está disponível somente ao motorista atribuído"), { status: 403 });
+      const manifest = await authorizeManifest(db, profile, String(body.id || ""));
+      const data = await detail(db, manifest, false);
+      const seq = Array.isArray(body.sequence) ? body.sequence.map(String) : [];
+      const current = (data.stops || []).map((s: any) => String(s.id));
+      const doneStops = data.invoices.filter((i: any) => i.delivery_status === "entregue").map((i: any) => String(i.parada_id));
+      const validation = CORE.evaluateReorder(current, seq, doneStops);
+      if (!validation.ok || !validation.changed) throw Object.assign(new Error(validation.reason || "A sequência proposta não mudou"), { status: 400 });
+      const location = requireParkedLocation(body);
+      const baseline = data.routes?.find((r: any) => r.status === "active") || data.routes?.[0];
+      let calculated: any;
+      try {
+        calculated = await calculate(db, manifest, data, { sequence: seq, origin: { location: { latitude: location.latitude, longitude: location.longitude } }, departure_at: new Date().toISOString() });
+      } catch {
+        calculated = { result: { feasible: false, blocked: true, blockers: ["Não foi possível calcular impacto com a fonte de rotas"], sequence: seq }, trafficAware: false };
+      }
+      const impact = calculated.result.blocked ? "unknown" : marginRisk(calculated.result, data, baseline);
+      return response(req, { impact, route: routeDocument(calculated.result, calculated.trafficAware), warnings: calculated.result.blockers || [] });
+    }
+
+    if (op === "reorder") {
+      if (profile.perfil !== "motorista") throw Object.assign(new Error("Apenas o motorista atribuído pode solicitar reordenação"), { status: 403 });
+      const manifest = await authorizeManifest(db, profile, String(body.id || ""));
+      const data = await detail(db, manifest, false);
+      const seq = Array.isArray(body.sequence) ? body.sequence.map(String) : [];
+      const stops = normalizeStops(data);
+      const current = (data.stops || []).map((s: any) => s.id);
+      const doneStops = data.invoices.filter((i: any) => i.delivery_status === "entregue").map((i: any) => i.parada_id);
+      const validation = CORE.evaluateReorder(current, seq, doneStops);
+      if (!validation.ok || !validation.changed) throw Object.assign(new Error(validation.reason || "A sequência não mudou"), { status: 400 });
+      const location = requireParkedLocation(body);
+      const latestRoute = data.routes?.[0];
+      const origin = { location: { latitude: location.latitude, longitude: location.longitude } };
+      const departureAt = new Date().toISOString();
+      let calculated: any;
+      try { calculated = await calculate(db, { ...manifest, jornada_confirmada: manifest.jornada_confirmada }, data, { sequence: seq, origin, departure_at: departureAt }); }
+      catch { calculated = { result: { feasible: false, blocked: true, blockers: ["Não foi possível calcular impacto com a fonte de rotas"], sequence: seq }, trafficAware: false }; }
+      const impact = calculated.result.blocked ? "unknown" : marginRisk(calculated.result, data, latestRoute);
+      const route = routeDocument(calculated.result, calculated.trafficAware);
+      const reason = String(body.reason || "");
+      const reasonDetail = String(body.reason_detail || "").trim();
+      const observations = String(body.observations || "");
+      const { data: result, error } = await db.rpc("global_manifesto_solicitar_reordenacao", {
+        p_ator: user.id, p_manifesto: manifest.id, p_sequencia: seq, p_sequencia_original: current, p_motivo: reason, p_detalhe: reasonDetail,
+        p_ciente: body.acknowledged === true, p_observacoes: observations, p_impacto: impact,
+        p_localizacao: location, p_rota: calculated.result.blocked ? null : route, p_estacionado: body.parked_confirmed === true,
+      });
+      if (error) throw Object.assign(new Error("Solicitação recusada; faltam ciência, motivo ou validação da sequência"), { status: 409 });
+      return response(req, { change: result, impact, route, warnings: calculated.result.blockers || [] });
+    }
+
+    if (op === "decide-change") {
+      if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
+      if (!uuid(body.change_id)) throw Object.assign(new Error("Solicitação inválida"), { status: 400 });
+      const { data: change, error: changeError } = await db.from("global_manifesto_alteracoes").select("*").eq("id", body.change_id).maybeSingle();
+      if (changeError || !change || change.status !== "pending_approval") throw Object.assign(new Error("Solicitação não encontrada ou já decidida"), { status: 404 });
+      let route: any = null;
+      let adminReason = String(body.admin_reason || "").trim();
+      if (body.approve === true) {
+        const manifest = await authorizeManifest(db, profile, change.manifesto_id);
+        const data = await detail(db, manifest, false, true);
+        const seq = (change.sequencia_proposta || []).map(String);
+        const currentLocation = change.localizacao && Number.isFinite(Number(change.localizacao.latitude)) && Number.isFinite(Number(change.localizacao.longitude))
+          ? { location: { latitude: Number(change.localizacao.latitude), longitude: Number(change.localizacao.longitude) } }
+          : { address: manifest.endereco_origem };
+        const { result, trafficAware } = await calculate(db, manifest, data, { sequence: seq, origin: currentLocation, departure_at: new Date().toISOString() });
+        if (!result.feasible && !(change.impacto_sla === "mandatory_violation" && body.override_authorized === true && adminReason.length >= 10)) {
+          return response(req, { error: "Rota não comprovada como viável. Para autorizar exceção a compromisso obrigatório, confirme a exceção e registre justificativa administrativa com pelo menos 10 caracteres.", route: routeDocument(result, trafficAware) }, 422);
+        }
+        route = routeDocument(result, trafficAware);
+        if (!result.feasible) route = { ...route, admin_override: true, approval_reason: adminReason };
+      }
+      const { data, error } = await db.rpc("global_manifesto_decidir_reordenacao", {
+        p_ator: user.id, p_solicitacao: body.change_id, p_aprovar: body.approve === true,
+        p_rota: route, p_motivo_admin: adminReason,
+      });
+      if (error) throw Object.assign(new Error("A decisão não pôde ser registrada"), { status: 409 });
+      return response(req, { decision: data, route });
+    }
+
+    throw Object.assign(new Error("Operação desconhecida"), { status: 400 });
+  } catch (error: any) {
+    if (uploadedPath) await removeUploadedPdf(createClient(PROJECT_URL, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "", { auth: { persistSession: false } }), uploadedPath);
+    const status = Number(error?.status) || 500;
+    const message = status >= 500 ? (status === 503 ? error.message : "Falha interna ao processar o manifesto") : error.message;
+    return response(req, { error: message }, status);
+  }
+});
