@@ -504,3 +504,119 @@ BEGIN
   END IF;
   RAISE NOTICE 'PASS: recálculo, versionamento, preservação em falha e bloqueio após início';
 END $$;
+
+
+DO $$
+DECLARE
+  v_case integer;
+  v_manifest uuid;
+  v_stop uuid;
+  v_invoice uuid;
+  v_delivery uuid;
+  v_hash text;
+  v_payload jsonb;
+  v_result jsonb;
+  v_blocked boolean;
+BEGIN
+  IF NOT has_function_privilege('authenticated','public.global_manifesto_excluir_rascunho(uuid)','EXECUTE') OR
+     has_function_privilege('anon','public.global_manifesto_excluir_rascunho(uuid)','EXECUTE') OR
+     NOT has_table_privilege('authenticated','storage.objects','SELECT') OR
+     NOT has_table_privilege('authenticated','storage.objects','DELETE') THEN
+    RAISE EXCEPTION 'TEST_FAILED: privilégios da RPC/Storage não estão delimitados aos usuários esperados';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000001',true);
+
+  FOR v_case IN 1..4 LOOP
+    v_hash := repeat('d',60)||lpad(to_hex(v_case),4,'0');
+    v_manifest := ('20000000-0000-4000-8000-'||lpad((100+v_case)::text,12,'0'))::uuid;
+    v_stop := ('30000000-0000-4000-8000-'||lpad((120+v_case)::text,12,'0'))::uuid;
+    v_invoice := ('40000000-0000-4000-8000-'||lpad((120+v_case)::text,12,'0'))::uuid;
+    v_payload := jsonb_build_object(
+      'id',v_manifest,'manifest_number','TEST-MANIFEST-DELETE-'||v_case,'issue_date','2026-12-01',
+      'source_sha256',v_hash,'source_pdf_path','manifestos/'||v_manifest::text||'/'||v_hash||'.pdf',
+      'original_observations','Rascunho local de teste sem dados operacionais',
+      'stops',jsonb_build_array(jsonb_build_object(
+        'id',v_stop,'recipient','Destinatário teste','address','Rua de teste, 10','city','Guarulhos','state','SP',
+        'service_minutes',10,'confirmed',false,
+        'invoices',jsonb_build_array(jsonb_build_object(
+          'id',v_invoice,'invoice_number','DELETE-'||v_case,'series','1','recipient','Destinatário teste',
+          'address','Rua de teste, 10','city','Guarulhos','state','SP'
+        ))
+      )),
+      'restrictions','[]'::jsonb
+    );
+    PERFORM public.global_manifesto_salvar_rascunho('10000000-0000-4000-8000-000000000001',v_payload);
+
+    IF v_case=1 THEN
+      INSERT INTO storage.objects(bucket_id,name) VALUES
+        ('global-entregas','manifestos/'||v_manifest::text||'/'||v_hash||'.pdf'),
+        ('global-entregas','manifestos/20000000-0000-4000-8000-999999999999/'||v_hash||'.pdf');
+      v_result := public.global_manifesto_excluir_rascunho(v_manifest);
+      IF EXISTS (SELECT 1 FROM public.global_manifestos WHERE id=v_manifest) OR
+         NOT EXISTS (SELECT 1 FROM public.global_manifesto_exclusoes_auditoria a
+                     WHERE a.id=(v_result->>'audit_id')::uuid AND a.manifesto_id=v_manifest
+                       AND a.ator_id='10000000-0000-4000-8000-000000000001'
+                       AND a.ator_nome='Admin Local' AND a.pdf_cleanup_pending) THEN
+        RAISE EXCEPTION 'TEST_FAILED: draft elegível não foi removido com auditoria e limpeza pendente';
+      END IF;
+    ELSE
+      IF v_case=2 THEN
+        UPDATE public.global_manifestos SET status='planned' WHERE id=v_manifest;
+      ELSIF v_case=3 THEN
+        INSERT INTO public.global_manifesto_rota_auditoria (manifesto_id,ator_id,evento,detalhes)
+        VALUES (v_manifest,'10000000-0000-4000-8000-000000000001','route_planned','{}'::jsonb);
+      ELSE
+        v_delivery := '50000000-0000-4000-8000-900000000104';
+        INSERT INTO public.global_entregas (id,motorista_id,numero_nf,destinatario,status,confirmado)
+        VALUES (v_delivery,'10000000-0000-4000-8000-000000000002','DELETE-4','Destinatário teste','pendente',false);
+        UPDATE public.global_manifesto_entregas SET entrega_id=v_delivery WHERE id=v_invoice;
+      END IF;
+      v_blocked := false;
+      BEGIN
+        PERFORM public.global_manifesto_excluir_rascunho(v_manifest);
+      EXCEPTION WHEN SQLSTATE 'P0001' THEN
+        v_blocked := true;
+      END;
+      IF NOT v_blocked OR NOT EXISTS (SELECT 1 FROM public.global_manifestos WHERE id=v_manifest) THEN
+        RAISE EXCEPTION 'TEST_FAILED: exclusão aceitou ou removeu caso não elegível %',v_case;
+      END IF;
+    END IF;
+  END LOOP;
+  RAISE NOTICE 'PASS: exclusão somente de draft sem rota/auditoria/entrega; auditoria administrativa preservada';
+END $$;
+
+BEGIN;
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000001',true);
+DO $$
+DECLARE
+  v_rows integer;
+  v_audit_id uuid;
+  v_marked boolean;
+  v_pending boolean;
+  v_path text := 'manifestos/20000000-0000-4000-8000-000000000101/'||repeat('d',60)||'0001.pdf';
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000002',true);
+  DELETE FROM storage.objects WHERE bucket_id='global-entregas' AND name=v_path;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'TEST_FAILED: motorista não administrador removeu PDF pendente'; END IF;
+
+  PERFORM set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000001',true);
+  DELETE FROM storage.objects WHERE bucket_id='global-entregas' AND name=v_path;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN RAISE EXCEPTION 'TEST_FAILED: administrador não removeu o PDF pendente auditado'; END IF;
+
+  DELETE FROM storage.objects WHERE bucket_id='global-entregas'
+    AND name='manifestos/20000000-0000-4000-8000-999999999999/'||repeat('d',60)||'0001.pdf';
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'TEST_FAILED: policy Storage permitiu apagar PDF sem autorização de auditoria'; END IF;
+
+  SELECT id INTO v_audit_id FROM public.global_manifesto_exclusoes_auditoria
+  WHERE manifesto_id='20000000-0000-4000-8000-000000000101' AND pdf_cleanup_pending;
+  v_marked := public.global_manifesto_marcar_pdf_excluido(v_audit_id);
+  SELECT pdf_cleanup_pending INTO v_pending FROM public.global_manifesto_exclusoes_auditoria WHERE id=v_audit_id;
+  IF NOT v_marked OR v_pending IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'TEST_FAILED: limpeza não foi marcada após a remoção do objeto';
+  END IF;
+END $$;
+ROLLBACK;

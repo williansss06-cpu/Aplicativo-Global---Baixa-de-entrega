@@ -544,11 +544,34 @@
     const statuses=state.manifests.reduce((a,m)=>(a[m.status]=(a[m.status]||0)+1,a),{});
     el.innerHTML=`<div><span>Rascunhos</span><b>${statuses.draft||0}</b></div><div><span>Planejados</span><b>${statuses.planned||0}</b></div><div><span>Em andamento</span><b>${(statuses.released||0)+(statuses.in_progress||0)}</b></div><div><span>Concluídos</span><b>${statuses.completed||0}</b></div><div><span>Aprovação/alerta</span><b>${state.pending.length}</b></div>`;
   };
+  const deleteDraft = async (id, button) => {
+    const manifest=state.manifests.find((item)=>item.id===id);
+    if(!manifest||manifest.status!=='draft'){showError(new Error('Apenas rascunhos elegíveis podem ser excluídos.'));return;}
+    if(!confirm(`Excluir definitivamente o rascunho do manifesto ${manifest.numero_manifesto} e seu PDF original? Esta ação não pode ser desfeita.`))return;
+    button.disabled=true;button.textContent='Excluindo…';
+    try{
+      const {data:result,error:deleteError}=await legacy.sb.rpc('global_manifesto_excluir_rascunho',{p_manifesto:id});
+      if(deleteError){const message=deleteError.code==='42501'?'Acesso administrativo necessário.':deleteError.code==='P0002'?'Rascunho não encontrado.':deleteError.code==='P0001'?'Este rascunho tem histórico, confirmação ou vínculo operacional e não pode ser excluído.':'Não foi possível excluir este rascunho.';throw new Error(message);}
+      if(!result||!result.audit_id||!result.pdf_path)throw new Error('A exclusão não retornou a auditoria esperada.');
+      let pdfCleanupPending=true;
+      try{
+        const {error:storageError}=await legacy.sb.storage.from('global-entregas').remove([result.pdf_path]);
+        if(!storageError){const {error:auditError}=await legacy.sb.rpc('global_manifesto_marcar_pdf_excluido',{p_audit_id:result.audit_id});pdfCleanupPending=!!auditError;if(auditError)console.warn('Auditoria de limpeza do PDF privado permanece pendente.');}
+        else console.warn('PDF privado permanece pendente de limpeza.');
+      }catch(_){console.warn('PDF privado permanece pendente de limpeza.');}
+      if(state.active===id){state.active=null;state.activeDetail=null;state.form=null;state.invoices=[];state.rules=[];state.route=null;state.routeId=null;state.sequence=[];state.file=null;state.fileHash='';if(state.fileUrl)URL.revokeObjectURL(state.fileUrl);state.fileUrl='';const editor=document.getElementById('gdEditor');if(editor)editor.innerHTML='<div class="gd-empty">Rascunho excluído. Importe um manifesto em PDF ou abra outro existente.</div>';}
+      let refreshFailed=false;
+      try{await loadAdminData();}catch(_){refreshFailed=true;console.warn('Lista de manifestos não atualizada após a exclusão.');}
+      const outcome=pdfCleanupPending?`Rascunho ${manifest.numero_manifesto} excluído. O PDF privado ficou pendente de limpeza.`:`Rascunho ${manifest.numero_manifesto} e PDF original excluídos.`;
+      showMessage(refreshFailed?`${outcome} A lista pode estar desatualizada; clique em Atualizar.`:outcome,pdfCleanupPending?'gd-alert':'gd-alert good');
+    }catch(error){button.disabled=false;button.textContent='Excluir rascunho';showError(error);}
+  };
   const renderAdminList = () => {
     const el=document.getElementById('gdManifestList'); if(!el)return;
     if(!state.manifests.length){el.innerHTML='<div class="gd-empty">Nenhum manifesto importado.</div>';return;}
-    el.innerHTML=state.manifests.map((m)=>`<button class="btn ghost" data-gd-open="${esc(m.id)}"><b>${esc(m.numero_manifesto)}</b> · ${esc(m.motorista_nome||'Motorista não selecionado')}<br><small>${esc(m.status)} · emissão ${esc(m.data_emissao||'—')} · ${esc(m.versao_rota||0)} versão(s)</small></button>`).join('');
+    el.innerHTML=state.manifests.map((m)=>`<div class="gd-manifest-row"><button type="button" class="btn ghost" data-gd-open="${esc(m.id)}"><b>${esc(m.numero_manifesto)}</b> · ${esc(m.motorista_nome||'Motorista não selecionado')}<br><small>${esc(m.status)} · emissão ${esc(m.data_emissao||'—')} · ${esc(m.versao_rota||0)} versão(s)</small></button>${m.status==='draft'?`<button type="button" class="btn danger" data-gd-delete-draft="${esc(m.id)}" aria-label="Excluir rascunho do manifesto ${esc(m.numero_manifesto)}">Excluir rascunho</button>`:''}</div>`).join('');
     el.querySelectorAll('[data-gd-open]').forEach((b)=>b.addEventListener('click',()=>loadManifest(b.dataset.gdOpen).catch(showError)));
+    el.querySelectorAll('[data-gd-delete-draft]').forEach((b)=>b.addEventListener('click',()=>deleteDraft(b.dataset.gdDeleteDraft,b)));
   };
   const renderPending = () => {
     const el=document.getElementById('gdPendingList'); if(!el)return;
