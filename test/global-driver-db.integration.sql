@@ -543,7 +543,11 @@ BEGIN
           'address','Rua de teste, 10','city','Guarulhos','state','SP'
         ))
       )),
-      'restrictions','[]'::jsonb
+      'restrictions',jsonb_build_array(
+        jsonb_build_object('invoice_id',v_invoice,'kind','scheduled_order','scope','order','order_number','ORDER-TEST-1','required',true,'association_status','confirmed','original_text','Agendamento confirmado pelo administrador'),
+        jsonb_build_object('invoice_id',v_invoice,'kind','scheduled_order','scope','order','order_number','ORDER-TEST-2','required',true,'association_status','confirmed','original_text','Associação confirmada pelo administrador'),
+        jsonb_build_object('invoice_id',v_invoice,'kind','scheduled_order','scope','order','order_number','ORDER-TEST-3','required',true,'association_status','matched_from_document','original_text','Associação localizada no documento')
+      )
     );
     PERFORM public.global_manifesto_salvar_rascunho('10000000-0000-4000-8000-000000000001',v_payload);
 
@@ -553,11 +557,21 @@ BEGIN
         ('global-entregas','manifestos/20000000-0000-4000-8000-999999999999/'||v_hash||'.pdf');
       v_result := public.global_manifesto_excluir_rascunho(v_manifest);
       IF EXISTS (SELECT 1 FROM public.global_manifestos WHERE id=v_manifest) OR
+         EXISTS (SELECT 1 FROM public.global_manifesto_restricoes WHERE manifesto_id=v_manifest) OR
          NOT EXISTS (SELECT 1 FROM public.global_manifesto_exclusoes_auditoria a
                      WHERE a.id=(v_result->>'audit_id')::uuid AND a.manifesto_id=v_manifest
                        AND a.ator_id='10000000-0000-4000-8000-000000000001'
-                       AND a.ator_nome='Admin Local' AND a.pdf_cleanup_pending) THEN
-        RAISE EXCEPTION 'TEST_FAILED: draft elegível não foi removido com auditoria e limpeza pendente';
+                       AND a.ator_nome='Admin Local' AND a.pdf_cleanup_pending
+                       AND jsonb_array_length(a.restricoes_snapshot)=3
+                       AND (SELECT count(*) FROM jsonb_array_elements(a.restricoes_snapshot) r
+                            WHERE r->>'associacao_status'='confirmed'
+                              AND r->>'confirmada_por'='10000000-0000-4000-8000-000000000001'
+                              AND r->>'confirmada_em' IS NOT NULL)=2
+                       AND (SELECT count(*) FROM jsonb_array_elements(a.restricoes_snapshot) r
+                            WHERE r->>'associacao_status'='matched_from_document'
+                              AND r->>'confirmada_por' IS NULL
+                              AND r->>'confirmada_em' IS NULL)=1) THEN
+        RAISE EXCEPTION 'TEST_FAILED: draft foi removido sem preservar confirmações, ator e horário no snapshot';
       END IF;
     ELSE
       IF v_case=2 THEN
@@ -582,7 +596,7 @@ BEGIN
       END IF;
     END IF;
   END LOOP;
-  RAISE NOTICE 'PASS: exclusão somente de draft sem rota/auditoria/entrega; auditoria administrativa preservada';
+  RAISE NOTICE 'PASS: exclusão arquiva confirmações administrativas, bloqueia rotas/vínculos e preserva ator e horário';
 END $$;
 
 BEGIN;

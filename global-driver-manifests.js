@@ -547,11 +547,11 @@
   const deleteDraft = async (id, button) => {
     const manifest=state.manifests.find((item)=>item.id===id);
     if(!manifest||manifest.status!=='draft'){showError(new Error('Apenas rascunhos elegíveis podem ser excluídos.'));return;}
-    if(!confirm(`Excluir definitivamente o rascunho do manifesto ${manifest.numero_manifesto} e seu PDF original? Esta ação não pode ser desfeita.`))return;
+    if(!confirm(`Excluir definitivamente o rascunho do manifesto ${manifest.numero_manifesto} e seu PDF original? As confirmações administrativas serão mantidas em auditoria. Esta ação não pode ser desfeita.`))return;
     button.disabled=true;button.textContent='Excluindo…';
     try{
       const {data:result,error:deleteError}=await legacy.sb.rpc('global_manifesto_excluir_rascunho',{p_manifesto:id});
-      if(deleteError){const message=deleteError.code==='42501'?'Acesso administrativo necessário.':deleteError.code==='P0002'?'Rascunho não encontrado.':deleteError.code==='P0001'?'Este rascunho tem histórico, confirmação ou vínculo operacional e não pode ser excluído.':'Não foi possível excluir este rascunho.';throw new Error(message);}
+      if(deleteError){const message=deleteError.code==='42501'?'Acesso administrativo necessário.':deleteError.code==='P0002'?'Rascunho não encontrado.':deleteError.code==='P0001'?'Este rascunho tem vínculo operacional, rota ou alteração auditada e não pode ser excluído.':'Não foi possível excluir este rascunho.';throw new Error(message);}
       if(!result||!result.audit_id||!result.pdf_path)throw new Error('A exclusão não retornou a auditoria esperada.');
       let pdfCleanupPending=true;
       try{
@@ -562,7 +562,7 @@
       if(state.active===id){state.active=null;state.activeDetail=null;state.form=null;state.invoices=[];state.rules=[];state.route=null;state.routeId=null;state.sequence=[];state.file=null;state.fileHash='';if(state.fileUrl)URL.revokeObjectURL(state.fileUrl);state.fileUrl='';const editor=document.getElementById('gdEditor');if(editor)editor.innerHTML='<div class="gd-empty">Rascunho excluído. Importe um manifesto em PDF ou abra outro existente.</div>';}
       let refreshFailed=false;
       try{await loadAdminData();}catch(_){refreshFailed=true;console.warn('Lista de manifestos não atualizada após a exclusão.');}
-      const outcome=pdfCleanupPending?`Rascunho ${manifest.numero_manifesto} excluído. O PDF privado ficou pendente de limpeza.`:`Rascunho ${manifest.numero_manifesto} e PDF original excluídos.`;
+      const outcome=pdfCleanupPending?`Rascunho ${manifest.numero_manifesto} excluído; confirmações preservadas na auditoria. O PDF privado ficou pendente de limpeza.`:`Rascunho ${manifest.numero_manifesto} e PDF original excluídos; confirmações preservadas na auditoria.`;
       showMessage(refreshFailed?`${outcome} A lista pode estar desatualizada; clique em Atualizar.`:outcome,pdfCleanupPending?'gd-alert':'gd-alert good');
     }catch(error){button.disabled=false;button.textContent='Excluir rascunho';showError(error);}
   };
