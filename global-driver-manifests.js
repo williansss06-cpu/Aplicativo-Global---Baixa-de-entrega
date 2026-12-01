@@ -10,8 +10,8 @@
   const state = {
     manifests: [], pending: [], details: new Map(), active: null, form: null, invoices: [], rules: [],
     file: null, fileHash: '', fileUrl: '', route: null, routeId: null, sequence: [],
-    driverManifests: [], driverBusy: false, map: null, mapLayer: null, monitorMap: null, monitorLayer: null,
-    operationalSettings: null, settingsLoaded: false, settingsLoading: null
+    driverManifests: [], driverBusy: false, driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null,
+    operationalSettings: null, settingsLoaded: false, settingsLoading: null, completionBusy: false
   };
   const esc = (value = '') => String(value).replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[m]));
   const uuid = () => crypto.randomUUID();
@@ -50,7 +50,7 @@
     main.insertAdjacentHTML('beforeend', `
       <section id="manifestos" class="page hidden">
         <h1>Manifestos e rotas</h1>
-        <div class="sub">Importe o documento, confira os dados e só então libere as entregas.</div>
+        <div class="sub">Importar PDF → conferir informações → salvar e liberar para o motorista.</div>
         <div id="gdSummary" class="gd-stat"></div>
         <div id="gdPageMessage" class="gd-statusline" role="status"></div>
         <div class="gd-toolbar gd-primary-tools"><button id="gdNew" class="btn orange">Importar PDF (DANFE)</button><button id="gdRefresh" class="btn ghost">Atualizar</button><a class="btn ghost" href="#config" data-gd-open-config>Configurações operacionais</a></div>
@@ -94,6 +94,13 @@
   const DEFAULT_ORIGIN_ADDRESS = 'Mundial, Estrada Velha Guarulhos-São Miguel, 1971, Guarulhos - SP, Brasil';
   const settingValue = (key) => state.operationalSettings?.[key] == null ? '' : String(state.operationalSettings[key]);
   const numberOrNull = (value) => value === '' || value === null || value === undefined ? null : Number(value);
+  const invalidateReleaseConfirmation = () => {
+    if(!state.form)return;
+    state.form.duty_confirmed=false;state.form.vehicle_confirmed=false;state.form.checklist_confirmed=false;state.form.review_confirmed=false;
+    state.invoices.forEach((invoice)=>{invoice.confirmed=false;});
+    const acknowledgement=document.getElementById('gdReleaseAck');if(acknowledgement)acknowledgement.checked=false;
+  };
+  const setEditorBusy = (busy) => document.getElementById('gdEditor')?.querySelectorAll('input,select,textarea,button').forEach((element)=>{element.disabled=busy;});
   const newForm = () => ({ id:uuid(), status:'draft', manifest_number:'', issue_date:'', driver_id:'', driver_name:'', vehicle_plate:'', vehicle_type:'', freight_number:'', origin_address:state.operationalSettings?.default_origin_address || DEFAULT_ORIGIN_ADDRESS, departure_at:'', max_shift_minutes:settingValue('max_shift_minutes'), max_continuous_drive_minutes:settingValue('max_continuous_drive_minutes'), break_minutes:settingValue('break_minutes'), safety_buffer_minutes:settingValue('safety_buffer_minutes'), duty_confirmed:false, vehicle_confirmed:false, checklist_confirmed:false, review_confirmed:false, total_volumes:'', real_weight_kg:'', taxed_weight_kg:'', total_invoice_value:'', original_observations:'', parsed_header:{} });
   const OPERATIONAL_COLUMNS = 'id,default_origin_address,max_shift_minutes,max_continuous_drive_minutes,break_minutes,average_service_minutes,safety_buffer_minutes,updated_at';
   const loadOperationalSettings = async () => {
@@ -139,6 +146,17 @@
       } catch (error) { status.textContent=error.message || 'Não foi possível salvar as configurações.'; status.className='gd-statusline gd-alert danger'; }
     });
   };
+  const normalizeIdentity = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const matchExtractedDriver = (name, plate) => {
+    const normalizedName=normalizeIdentity(name);
+    if(!normalizedName)return null;
+    const candidates=(legacy.motoristas||[]).filter((driver)=>normalizeIdentity(driver.nome)===normalizedName);
+    if(candidates.length!==1)return null;
+    const profilePlate=normalizeIdentity(candidates[0].placa);
+    const extractedPlate=normalizeIdentity(plate);
+    if(profilePlate&&extractedPlate&&profilePlate!==extractedPlate)return null;
+    return candidates[0];
+  };
   const parsePdf = async (file) => {
     if (!file || file.size < 5 || file.size > 20 * 1024 * 1024) throw new Error('Selecione um PDF de até 20 MB.');
     const buffer = await file.arrayBuffer();
@@ -160,6 +178,9 @@
     state.form.manifest_number = extracted.manifest_number || '';
     state.form.issue_date = extracted.issue_date || '';
     state.form.driver_name = extracted.driver_name || '';
+    if(legacy.perfil?.perfil==='admin'&&(!legacy.motoristas||!legacy.motoristas.length))await legacy.carregarUsuarios();
+    const matchedDriver=matchExtractedDriver(extracted.driver_name,extracted.vehicle_plate);
+    if(matchedDriver){state.form.driver_id=matchedDriver.user_id;state.form.driver_name=matchedDriver.nome||matchedDriver.email||extracted.driver_name;}
     state.form.vehicle_plate = extracted.vehicle_plate || '';
     state.form.vehicle_type = extracted.vehicle_type || '';
     state.form.freight_number = extracted.freight_number || '';
@@ -173,8 +194,8 @@
     state.rules.forEach((r) => { if (!r.association_status) r.association_status = 'needs_review'; });
     state.active = state.form.id; state.route = null; state.routeId = null;
     await renderEditor();
-    if (!extracted.original_observations) showMessage('A leitura não encontrou um rótulo claro de observações. Confira no PDF e transcreva sem completar trechos ausentes.', 'gd-alert');
-    else showMessage('Extração inicial concluída. Os campos identificados automaticamente são candidatos; confirme destinatário, endereço, volumes, pesos e totais diretamente no documento.', 'gd-alert');
+    if (!extracted.original_observations) showMessage('PDF importado. Confira os dados; complete apenas o que não foi identificado com segurança.', 'gd-alert');
+    else showMessage('PDF importado. Confira as entregas e observações; o sistema validará os dados antes de calcular e liberar.', 'gd-alert');
   };
   const invoiceOptions = (selected = '') => '<option value="">Selecione a NF após conferir</option>' + state.invoices.map((n, i) => `<option value="${i}" ${String(i)===String(selected)?'selected':''}>NF ${esc(n.invoice_number || `sem número (${i+1})`)} — ${esc(n.recipient || 'destinatário a confirmar')}</option>`).join('');
   const ruleLabel = (kind) => ({ appointment:'Agendamento', deadline:'Prazo limite', safety_equipment:'Equipamentos de segurança', vehicle_context_review:'Contexto do veículo', unresolved:'Pendente de confirmação' }[kind] || kind || 'Restrição');
@@ -194,11 +215,15 @@
   const renderRuleGroup = (group, groupIndex) => {
     const related=group.indices.map((i)=>state.rules[i]);
     const needsInvoice=related.some((rule)=>['appointment','deadline'].includes(rule.kind));
-    const selector=needsInvoice?`<label class="gd-rule-target">${group.reference?`NF do pedido ${esc(group.reference)} (selecione somente após comprovar no documento)`:'NF deste compromisso (seleção manual após conferência)'}<select data-gd-rule-group="${groupIndex}">${invoiceOptions(group.target_index??'')}</select></label>`:'';
+    const selector=needsInvoice?`<label class="gd-rule-target">${group.reference?`NF do pedido ${esc(group.reference)}`:'NF deste compromisso'} <span class="gd-muted">selecione apenas com evidência no documento</span><select data-gd-rule-group="${groupIndex}">${invoiceOptions(group.target_index??'')}</select></label>`:'';
     return `<section class="gd-rule-group">${selector}${group.indices.map((index)=>{
       const rule=state.rules[index],assoc=rule.association_status||'needs_review',hasTime=['appointment','deadline'].includes(rule.kind);
-      const contextReview=rule.kind==='vehicle_context_review'?`<label>Interpretação manual após conferência do PDF<select data-gd-context-review="${index}"><option value="">Pendente de confirmação</option><option value="ppe_only" ${rule.manual_resolution==='ppe_only'?'selected':''}>Confirmo que esta menção não exige tipo de veículo; o requisito de EPI permanece</option></select></label>`:'';
-      return `<div class="gd-rule-line"><div class="gd-rule-heading"><b>${esc(ruleLabel(rule.kind))}</b><span class="gd-tag ${['unresolved','needs_review'].includes(assoc)?'warn':'ok'}">${esc(associationLabel(assoc))}</span></div>${hasTime?`<div class="gd-rule-datetime"><label>Data<input type="date" data-gd-rule-date="${index}" value="${esc(rule.date||(rule.at_local||'').slice(0,10))}"></label><label>Hora<input type="time" data-gd-rule-time="${index}" value="${esc(rule.time||(rule.at_local||'').slice(11,16))}"></label></div>`:''}${contextReview}<details class="gd-rule-source"><summary>Observações originais</summary><div class="gd-observations">${esc(rule.original_text||state.form?.original_observations||'—')}</div></details></div>`;
+      const valueDate=rule.date||(rule.at_local||'').slice(0,10),valueTime=rule.time||(rule.at_local||'').slice(11,16);
+      const timeLabel=valueDate&&valueTime?`${valueDate} ${valueTime}`:'Data/hora pendente';
+      const timeEdit=hasTime?`<details class="gd-rule-source" ${!valueDate||!valueTime?'open':''}><summary>${!valueDate||!valueTime?'Informar horário obrigatório':'Corrigir data ou hora'}</summary><div class="gd-rule-datetime"><label>Data<input type="date" data-gd-rule-date="${index}" value="${esc(valueDate)}"></label><label>Hora<input type="time" data-gd-rule-time="${index}" value="${esc(valueTime)}"></label></div></details>`:'';
+      const contextReview=rule.kind==='vehicle_context_review'?`<details class="gd-rule-source" open><summary>Revisão necessária do contexto do veículo</summary><label>Interpretação após conferir o PDF<select data-gd-context-review="${index}"><option value="">Pendente de confirmação</option><option value="ppe_only" ${rule.manual_resolution==='ppe_only'?'selected':''}>Confirmo que esta menção não exige tipo de veículo; o requisito de EPI permanece</option></select></label></details>`:'';
+      const equipment=rule.kind==='safety_equipment'&&(rule.items||[]).length?`<span class="gd-tag">${esc((rule.items||[]).join(', '))}</span>`:'';
+      return `<div class="gd-rule-line"><div class="gd-rule-heading"><b>${esc(ruleLabel(rule.kind))}</b><span class="gd-tag ${['unresolved','needs_review'].includes(assoc)?'warn':'ok'}">${esc(associationLabel(assoc))}</span></div>${equipment}${hasTime?`<div class="gd-muted">${esc(timeLabel)}</div>`:''}${timeEdit}${contextReview}</div>`;
     }).join('')}</section>`;
   };
   const renderEditor = async () => {
@@ -211,25 +236,24 @@
     const pdfPreview=state.fileUrl||state.form.pdf_signed_url;
     const settingsComplete=['max_shift_minutes','max_continuous_drive_minutes','break_minutes','safety_buffer_minutes'].every((key)=>state.form[key]!==null&&state.form[key]!==undefined&&state.form[key]!=='')&&state.invoices.every((invoice)=>invoice.service_minutes!==null&&invoice.service_minutes!==undefined&&invoice.service_minutes!=='');
     target.innerHTML=`<div class="gd-toolbar gd-editor-title"><h2>${state.file?'Conferir importação':state.active?'Manifesto '+esc(state.form.manifest_number||''):'Novo manifesto'}</h2><button id="gdCloseEditor" class="gd-smallbtn">Fechar</button></div>
-      ${!settingsComplete?'<div class="gd-alert">Informe os limites da viagem e o tempo de atendimento por entrega. Use os valores desta viagem ou preencha Configurações operacionais. <a href="#config" data-gd-open-config>Configurações</a></div>':''}
-      ${!String(state.form.origin_address||'').trim()?'<div class="gd-alert">Este manifesto não tem origem registrada. Confirme o ponto real de saída antes de salvar ou calcular; o endereço padrão não será aplicado automaticamente.</div>':''}
+      ${!settingsComplete?'<div class="gd-alert">Alguns parâmetros operacionais ainda não estão cadastrados. O rascunho poderá ser salvo, mas a liberação aguardará o cadastro em <a href="#config" data-gd-open-config>Configurações</a>.</div>':''}
+      ${!String(state.form.origin_address||'').trim()?'<div class="gd-alert">A origem está pendente. O rascunho pode ser salvo; confirme o ponto real de saída antes do cálculo. O endereço padrão não será aplicado retroativamente.</div>':''}
       ${state.form.parsed_header?.warnings?.length?`<div class="gd-alert">${state.form.parsed_header.warnings.map(esc).join('<br>')}</div>`:''}
       ${pdfPreview?`<details class="gd-document"><summary><span class="btn ghost">Visualizar documento</span></summary><iframe class="gd-pdf" title="Prévia do manifesto PDF" src="${esc(pdfPreview)}"></iframe></details>`:'<div class="gd-muted">PDF original indisponível para comparação neste manifesto.</div>'}
       <section class="gd-card"><h3>Saída e motorista</h3><div class="gd-formgrid gd-trip-grid">
        <label>Manifesto *<input data-gd-field="manifest_number" value="${esc(state.form.manifest_number)}"></label>
-       <label>Motorista *<select data-gd-field="driver_id"><option value="">Selecione</option>${drivers}</select></label>
-       <label>Partida local *<input data-gd-field="departure_at" type="datetime-local" value="${esc(state.form.departure_at)}"></label>
-       <label>Endereço de origem *<input data-gd-field="origin_address" value="${esc(state.form.origin_address)}" placeholder="${esc(DEFAULT_ORIGIN_ADDRESS)}"></label>
+       <label>Motorista<select data-gd-field="driver_id"><option value="">Selecione se não identificado</option>${drivers}</select></label>
+       <label>Partida<input data-gd-field="departure_at" type="datetime-local" value="${esc(state.form.departure_at)}"></label>
+       <label>Origem<input data-gd-field="origin_address" value="${esc(state.form.origin_address)}" placeholder="${esc(DEFAULT_ORIGIN_ADDRESS)}"></label>
       </div><details class="gd-trip-details"><summary>Mais dados da viagem e limites (ajustáveis nesta viagem)</summary><div class="gd-formgrid">
        <label>Data de emissão<input data-gd-field="issue_date" type="date" value="${esc(state.form.issue_date)}"></label><label>Placa<input data-gd-field="vehicle_plate" value="${esc(state.form.vehicle_plate)}"></label><label>Tipo de veículo<input data-gd-field="vehicle_type" value="${esc(state.form.vehicle_type)}"></label><label>Referência de frete<input data-gd-field="freight_number" value="${esc(state.form.freight_number)}"></label>
-       <label>Jornada máxima (min) *<input data-gd-field="max_shift_minutes" type="number" min="1" value="${esc(state.form.max_shift_minutes)}"></label><label>Direção contínua máxima (min) *<input data-gd-field="max_continuous_drive_minutes" type="number" min="0" value="${esc(state.form.max_continuous_drive_minutes)}"></label><label>Pausa/descanso (min) *<input data-gd-field="break_minutes" type="number" min="0" value="${esc(state.form.break_minutes)}"></label>
+       <label>Jornada máxima (min) · antes do cálculo<input data-gd-field="max_shift_minutes" type="number" min="1" value="${esc(state.form.max_shift_minutes)}"></label><label>Direção contínua máxima (min) · antes do cálculo<input data-gd-field="max_continuous_drive_minutes" type="number" min="0" value="${esc(state.form.max_continuous_drive_minutes)}"></label><label>Pausa/descanso (min) · antes do cálculo<input data-gd-field="break_minutes" type="number" min="0" value="${esc(state.form.break_minutes)}"></label>
        <label>Volumes totais<input data-gd-field="total_volumes" type="number" min="0" value="${esc(state.form.total_volumes)}"></label><label>Peso real total (kg)<input data-gd-field="real_weight_kg" type="number" min="0" step="0.001" value="${esc(state.form.real_weight_kg)}"></label><label>Peso taxado total (kg)<input data-gd-field="taxed_weight_kg" type="number" min="0" step="0.001" value="${esc(state.form.taxed_weight_kg)}"></label><label>Valor total das NFs (R$)<input data-gd-field="total_invoice_value" type="number" min="0" step="0.01" value="${esc(state.form.total_invoice_value)}"></label>
-       <label>Margem de segurança desta viagem (min)<input data-gd-field="safety_buffer_minutes" type="number" min="0" value="${esc(state.form.safety_buffer_minutes??settingValue('safety_buffer_minutes'))}"></label>
-      </div></details><details class="gd-trip-details"><summary>Observações operacionais originais</summary><label>Texto lido/transcrito do PDF<textarea rows="4" data-gd-field="original_observations">${esc(state.form.original_observations)}</textarea></label><button id="gdInterpret" class="btn ghost" type="button">Reinterpretar observações</button><p class="gd-muted">O conteúdo original fica preservado; pedido e NF não são associados automaticamente sem prova documental.</p></details></section>
-      <section class="gd-card"><div class="gd-toolbar"><div><h3>Entregas</h3><p class="gd-muted">Confira ou edite NF, destinatário, endereço, cidade/UF e volumes.</p></div><button id="gdAddInvoice" class="btn ghost">Adicionar entrega</button></div><div class="gd-tablewrap"><table class="gd-invoice-table"><thead><tr><th>NF</th><th>Destinatário</th><th>Endereço</th><th>Cidade/UF</th><th>Vol.</th><th>Outros dados</th></tr></thead><tbody id="gdInvoices">${state.invoices.map(renderInvoice).join('')}</tbody></table></div></section>
-      <section class="gd-card"><h3>Restrições da viagem</h3><p class="gd-muted">Selecione a NF somente após comprovar a associação no documento. Regras do mesmo pedido compartilham uma seleção; pedidos distintos permanecem independentes.</p><div id="gdRules">${ruleGroups().map(renderRuleGroup).join('')||'<div class="gd-empty">Nenhuma restrição identificada. Confira as observações originais.</div>'}</div>${state.rules.filter((r)=>r.kind==='safety_equipment').map((r)=>`<div class="gd-alert">Equipamentos a verificar com motorista/ajudante: ${esc((r.items||[]).join(', '))}.</div>`).join('')}</section>
-      <section class="gd-review"><div><b>Conferência administrativa</b><p class="gd-muted">Uma única ação valida os dados, as associações e as restrições antes de marcar os indicadores obrigatórios.</p></div><button id="gdConfirmReview" class="btn ghost">Conferir dados e restrições</button></section>
-      <div class="gd-actions"><button id="gdSaveDraft" class="btn ghost">Salvar rascunho</button><button id="gdCalculate" class="btn darkbtn">Calcular rota</button>${state.form.id&&state.routeId?'<button id="gdRelease" class="btn orange">Liberar para motorista</button>':''}</div>
+       <label>Margem de segurança desta viagem (min) · antes do cálculo<input data-gd-field="safety_buffer_minutes" type="number" min="0" value="${esc(state.form.safety_buffer_minutes??settingValue('safety_buffer_minutes'))}"></label>
+      </div></details><details class="gd-trip-details"><summary>Corrigir texto original do PDF</summary><label>Texto lido/transcrito<textarea rows="4" data-gd-field="original_observations">${esc(state.form.original_observations)}</textarea></label><button id="gdInterpret" class="btn ghost" type="button">Atualizar interpretação</button><p class="gd-muted">Vínculos entre pedido e NF só são associados com evidência documental.</p></details></section>
+      <section class="gd-card"><div class="gd-toolbar"><div><h3>Entregas</h3><p class="gd-muted">Os campos podem ficar pendentes no rascunho; confirme NF, destinatário, endereço, cidade/UF e atendimento antes de calcular a rota.</p></div><button id="gdAddInvoice" class="btn ghost">Adicionar entrega</button></div><div class="gd-tablewrap"><table class="gd-invoice-table"><thead><tr><th>NF</th><th>Destinatário</th><th>Endereço</th><th>Cidade/UF</th><th>Vol.</th><th>Outros dados</th></tr></thead><tbody id="gdInvoices">${state.invoices.map(renderInvoice).join('')}</tbody></table></div></section>
+      <section class="gd-card gd-operational-summary"><h3>Observações operacionais</h3>${state.form.original_observations?`<div class="gd-observations">${esc(state.form.original_observations)}</div>`:'<div class="gd-muted">Nenhuma observação extraída do documento.</div>'}<div id="gdRules">${ruleGroups().map(renderRuleGroup).join('')||'<div class="gd-empty">Nenhuma restrição interpretada; confira o texto original antes de liberar.</div>'}</div></section>
+      <div class="gd-actions">${['draft','planned'].includes(state.form.status)?`<label class="gd-release-ack"><input id="gdReleaseAck" type="checkbox" ${state.form.review_confirmed===true?'checked':''}><span>Confirmo que conferi as notas, os endereços, motorista, origem/partida, veículo, jornada e observações/restrições operacionais.</span></label><button id="gdComplete" class="btn orange" ${state.completionBusy?'disabled':''}>${state.completionBusy?'Processando…':'Salvar e liberar para o motorista'}</button>`:`<span class="gd-tag ok">Manifesto já liberado ou concluído</span>`}</div>
       <div id="gdEditorMessage" class="gd-statusline" role="status"></div><div id="gdRouteResult"></div>`;
     target.querySelectorAll('tr[data-gd-invoice]').forEach((tr,index)=>{
       const invoice=state.invoices[index];if(!invoice)return;
@@ -242,47 +266,48 @@
       [...groups.entries()].forEach(([stopId,group],groupIndex)=>{const option=document.createElement('option');option.value=stopId;option.textContent=`Parada ${groupIndex+1} · NF ${group.invoice.invoice_number||group.index+1} · ${group.invoice.recipient||'destinatário'}`;select.append(option);});
       select.value=invoice.stop_id;label.append(select);fields.append(label);
     });
+    if(state.completionBusy)setEditorBusy(true);
     target.querySelector('#gdCloseEditor').addEventListener('click',()=>{state.form=null;state.file=null;if(state.fileUrl)URL.revokeObjectURL(state.fileUrl);state.fileUrl='';target.innerHTML='<div class="gd-empty">Importe um manifesto em PDF ou abra um existente.</div>';});
     target.querySelectorAll('[data-gd-open-config]').forEach((a)=>a.addEventListener('click',(event)=>{event.preventDefault();openPage('config');}));
-    target.querySelectorAll('[data-gd-field]').forEach((el)=>{const update=()=>{state.form[el.dataset.gdField]=el.value;if(el.dataset.gdField==='driver_id'){const driver=(legacy.motoristas||[]).find((item)=>item.user_id===el.value);state.form.driver_name=driver?.nome||driver?.email||null;}};el.addEventListener('input',update);el.addEventListener('change',update);});
-    target.querySelectorAll('[data-gd-invoice-field]').forEach((el)=>{const update=()=>{const invoice=state.invoices[Number(el.dataset.gdInvoice)];if(invoice)invoice[el.dataset.gdInvoiceField]=el.value;};el.addEventListener('input',update);el.addEventListener('change',update);});
-    target.querySelectorAll('[data-gd-invoice-stop]').forEach((el)=>el.addEventListener('change',()=>{const invoice=state.invoices[Number(el.dataset.gdInvoiceStop)];if(!invoice)return;invoice.stop_id=el.value==='__new__'?uuid():el.value;renderEditor();}));
-    target.querySelectorAll('[data-gd-rule-group]').forEach((el)=>el.addEventListener('change',()=>{const group=ruleGroups()[Number(el.dataset.gdRuleGroup)];if(!group)return;const selected=el.value===''?null:Number(el.value);group.indices.forEach((i)=>{const rule=state.rules[i];if(['appointment','deadline'].includes(rule.kind)){rule.target_index=selected;rule.association_status=selected===null?'unresolved':'confirmed';}});renderEditor();}));
-    target.querySelectorAll('[data-gd-rule-date]').forEach((el)=>el.addEventListener('input',()=>{const rule=state.rules[Number(el.dataset.gdRuleDate)];if(rule){rule.date=el.value;if(rule.kind==='appointment')rule.at_local=`${el.value}T${rule.time||(rule.at_local||'').slice(11,16)}`;}}));
-    target.querySelectorAll('[data-gd-rule-time]').forEach((el)=>el.addEventListener('input',()=>{const rule=state.rules[Number(el.dataset.gdRuleTime)];if(rule){rule.time=el.value;if(rule.kind==='appointment')rule.at_local=`${rule.date||(rule.at_local||'').slice(0,10)}T${el.value}`;}}));
-    target.querySelectorAll('[data-gd-context-review]').forEach((el)=>el.addEventListener('change',()=>{const rule=state.rules[Number(el.dataset.gdContextReview)];if(rule){rule.manual_resolution=el.value;rule.association_status=el.value==='ppe_only'?'not_applicable':'needs_review';renderEditor();}}));
-    target.querySelector('#gdAddInvoice').addEventListener('click',()=>{state.invoices.push({id:uuid(),stop_id:uuid(),invoice_number:'',series:'',recipient:'',address:'',city:'',state:'',volumes:'',real_weight_kg:'',taxed_weight_kg:'',invoice_value:'',order_number:'',order_number_source:'unknown',service_minutes:settingValue('average_service_minutes'),confirmed:false});renderEditor();});
-    target.querySelectorAll('[data-gd-remove-invoice]').forEach((el)=>el.addEventListener('click',()=>{if(state.invoices.length<=1){showEditorMessage('O manifesto precisa conter ao menos uma NF.','error');return;}const removed=Number(el.dataset.gdRemoveInvoice);state.invoices.splice(removed,1);state.rules.forEach((r)=>{if(r.target_index===removed){r.target_index=null;r.association_status='unresolved';}else if(Number.isInteger(r.target_index)&&r.target_index>removed)r.target_index--});renderEditor();}));
-    target.querySelector('#gdInterpret').addEventListener('click',()=>{const obs=target.querySelector('[data-gd-field="original_observations"]').value;state.form.original_observations=obs;state.rules=core.parseOperationalNotes(obs).rules.map((r)=>({...r,association_status:r.association_status||'needs_review'}));renderEditor();});
-    target.querySelector('#gdConfirmReview').addEventListener('click',confirmReview);
-    target.querySelector('#gdSaveDraft').addEventListener('click',()=>saveDraft(false));
-    target.querySelector('#gdCalculate').addEventListener('click',()=>saveDraft(true));
-    const release=target.querySelector('#gdRelease');if(release)release.addEventListener('click',releaseManifest);
+    target.querySelectorAll('[data-gd-field]').forEach((el)=>{const update=()=>{state.form[el.dataset.gdField]=el.value;if(el.dataset.gdField==='driver_id'){const driver=(legacy.motoristas||[]).find((item)=>item.user_id===el.value);state.form.driver_name=driver?.nome||driver?.email||null;}invalidateReleaseConfirmation();};el.addEventListener('input',update);el.addEventListener('change',update);});
+    target.querySelectorAll('[data-gd-invoice-field]').forEach((el)=>{const update=()=>{const invoice=state.invoices[Number(el.dataset.gdInvoice)];if(invoice)invoice[el.dataset.gdInvoiceField]=el.value;invalidateReleaseConfirmation();};el.addEventListener('input',update);el.addEventListener('change',update);});
+    target.querySelectorAll('[data-gd-invoice-stop]').forEach((el)=>el.addEventListener('change',()=>{const invoice=state.invoices[Number(el.dataset.gdInvoiceStop)];if(!invoice)return;invalidateReleaseConfirmation();invoice.stop_id=el.value==='__new__'?uuid():el.value;renderEditor();}));
+    target.querySelectorAll('[data-gd-rule-group]').forEach((el)=>el.addEventListener('change',()=>{const group=ruleGroups()[Number(el.dataset.gdRuleGroup)];if(!group)return;invalidateReleaseConfirmation();const selected=el.value===''?null:Number(el.value);group.indices.forEach((i)=>{const rule=state.rules[i];if(['appointment','deadline'].includes(rule.kind)){rule.target_index=selected;rule.association_status=selected===null?'unresolved':'confirmed';}});renderEditor();}));
+    target.querySelectorAll('[data-gd-rule-date]').forEach((el)=>el.addEventListener('input',()=>{const rule=state.rules[Number(el.dataset.gdRuleDate)];if(rule){invalidateReleaseConfirmation();rule.date=el.value;if(rule.kind==='appointment')rule.at_local=`${el.value}T${rule.time||(rule.at_local||'').slice(11,16)}`;}}));
+    target.querySelectorAll('[data-gd-rule-time]').forEach((el)=>el.addEventListener('input',()=>{const rule=state.rules[Number(el.dataset.gdRuleTime)];if(rule){invalidateReleaseConfirmation();rule.time=el.value;if(rule.kind==='appointment')rule.at_local=`${rule.date||(rule.at_local||'').slice(0,10)}T${el.value}`;}}));
+    target.querySelectorAll('[data-gd-context-review]').forEach((el)=>el.addEventListener('change',()=>{const rule=state.rules[Number(el.dataset.gdContextReview)];if(rule){invalidateReleaseConfirmation();rule.manual_resolution=el.value;rule.association_status=el.value==='ppe_only'?'not_applicable':'needs_review';renderEditor();}}));
+    target.querySelector('#gdAddInvoice').addEventListener('click',()=>{invalidateReleaseConfirmation();state.invoices.push({id:uuid(),stop_id:uuid(),invoice_number:'',series:'',recipient:'',address:'',city:'',state:'',volumes:'',real_weight_kg:'',taxed_weight_kg:'',invoice_value:'',order_number:'',order_number_source:'unknown',service_minutes:settingValue('average_service_minutes'),confirmed:false});renderEditor();});
+    target.querySelectorAll('[data-gd-remove-invoice]').forEach((el)=>el.addEventListener('click',()=>{if(state.invoices.length<=1){showEditorMessage('O manifesto precisa conter ao menos uma NF.','error');return;}invalidateReleaseConfirmation();const removed=Number(el.dataset.gdRemoveInvoice);state.invoices.splice(removed,1);state.rules.forEach((r)=>{if(r.target_index===removed){r.target_index=null;r.association_status='unresolved';}else if(Number.isInteger(r.target_index)&&r.target_index>removed)r.target_index--});renderEditor();}));
+    target.querySelector('#gdInterpret').addEventListener('click',()=>{invalidateReleaseConfirmation();const obs=target.querySelector('[data-gd-field="original_observations"]').value;state.form.original_observations=obs;state.rules=core.parseOperationalNotes(obs).rules.map((r)=>({...r,association_status:r.association_status||'needs_review'}));renderEditor();});
+    target.querySelector('#gdReleaseAck')?.addEventListener('change',(event)=>{state.form.review_confirmed=event.currentTarget.checked;if(!event.currentTarget.checked)invalidateReleaseConfirmation();});
+    target.querySelector('#gdComplete')?.addEventListener('click',()=>saveDraft('release'));
     if(state.route)renderRoute(state.route,state.routeId);
   };
-  const renderInvoice = (invoice,index) => `<tr data-gd-invoice="${index}"><td><input aria-label="Número da NF" data-gd-invoice="${index}" data-gd-invoice-field="invoice_number" value="${esc(invoice.invoice_number||'')}" placeholder="NF *"></td><td><input aria-label="Destinatário" data-gd-invoice="${index}" data-gd-invoice-field="recipient" value="${esc(invoice.recipient||'')}" placeholder="Destinatário *"></td><td><input aria-label="Endereço completo" data-gd-invoice="${index}" data-gd-invoice-field="address" value="${esc(invoice.address||'')}" placeholder="Endereço *"></td><td><div class="gd-cityuf"><input aria-label="Cidade" data-gd-invoice="${index}" data-gd-invoice-field="city" value="${esc(invoice.city||'')}" placeholder="Cidade *"><input aria-label="UF" maxlength="2" data-gd-invoice="${index}" data-gd-invoice-field="state" value="${esc(invoice.state||'')}" placeholder="UF *"></div></td><td><input aria-label="Volumes" type="number" min="0" data-gd-invoice="${index}" data-gd-invoice-field="volumes" value="${esc(invoice.volumes??'')}" placeholder="—"></td><td><details data-gd-invoice-extra><summary>Peso, valores e pedido</summary><div class="gd-invoice-extra-fields"><label>Frete lido no PDF<input readonly value="${esc(invoice.freight_number||'')}"></label><label>Série<input data-gd-invoice="${index}" data-gd-invoice-field="series" value="${esc(invoice.series||'')}"></label><label>Peso real (kg)<input type="number" min="0" step="0.001" data-gd-invoice="${index}" data-gd-invoice-field="real_weight_kg" value="${esc(invoice.real_weight_kg??'')}"></label><label>Peso taxado (kg)<input type="number" min="0" step="0.001" data-gd-invoice="${index}" data-gd-invoice-field="taxed_weight_kg" value="${esc(invoice.taxed_weight_kg??'')}"></label><label>Valor fiscal da NF (R$)<input type="number" min="0" step="0.01" data-gd-invoice="${index}" data-gd-invoice-field="invoice_value" value="${esc(invoice.invoice_value??'')}"></label><label>Referência de pedido (somente documentada)<input data-gd-invoice="${index}" data-gd-invoice-field="order_number" value="${esc(invoice.order_number||'')}"></label><label>Fonte da referência<select data-gd-invoice="${index}" data-gd-invoice-field="order_number_source"><option value="unknown" ${invoice.order_number_source==='unknown'?'selected':''}>Desconhecida</option><option value="document_explicit" ${invoice.order_number_source==='document_explicit'?'selected':''}>Explícita no PDF</option><option value="admin_confirmed" ${invoice.order_number_source==='admin_confirmed'?'selected':''}>Confirmada pelo administrador</option></select></label><label>Atendimento desta entrega (min) *<input type="number" min="0" data-gd-invoice="${index}" data-gd-invoice-field="service_minutes" value="${esc(invoice.service_minutes??'')}"></label><button type="button" class="gd-smallbtn" data-gd-remove-invoice="${index}">Remover NF</button></div></details></td></tr>`;
+  const renderInvoice = (invoice,index) => `<tr data-gd-invoice="${index}"><td><input aria-label="Número da NF" data-gd-invoice="${index}" data-gd-invoice-field="invoice_number" value="${esc(invoice.invoice_number||'')}" placeholder="NF"></td><td><input aria-label="Destinatário" data-gd-invoice="${index}" data-gd-invoice-field="recipient" value="${esc(invoice.recipient||'')}" placeholder="Destinatário"></td><td><input aria-label="Endereço completo" data-gd-invoice="${index}" data-gd-invoice-field="address" value="${esc(invoice.address||'')}" placeholder="Endereço"></td><td><div class="gd-cityuf"><input aria-label="Cidade" data-gd-invoice="${index}" data-gd-invoice-field="city" value="${esc(invoice.city||'')}" placeholder="Cidade"><input aria-label="UF" maxlength="2" data-gd-invoice="${index}" data-gd-invoice-field="state" value="${esc(invoice.state||'')}" placeholder="UF"></div></td><td><input aria-label="Volumes" type="number" min="0" data-gd-invoice="${index}" data-gd-invoice-field="volumes" value="${esc(invoice.volumes??'')}" placeholder="—"></td><td><details data-gd-invoice-extra><summary>Peso, valores e pedido</summary><div class="gd-invoice-extra-fields"><label>Frete lido no PDF<input readonly value="${esc(invoice.freight_number||'')}"></label><label>Série<input data-gd-invoice="${index}" data-gd-invoice-field="series" value="${esc(invoice.series||'')}"></label><label>Peso real (kg)<input type="number" min="0" step="0.001" data-gd-invoice="${index}" data-gd-invoice-field="real_weight_kg" value="${esc(invoice.real_weight_kg??'')}"></label><label>Peso taxado (kg)<input type="number" min="0" step="0.001" data-gd-invoice="${index}" data-gd-invoice-field="taxed_weight_kg" value="${esc(invoice.taxed_weight_kg??'')}"></label><label>Valor fiscal da NF (R$)<input type="number" min="0" step="0.01" data-gd-invoice="${index}" data-gd-invoice-field="invoice_value" value="${esc(invoice.invoice_value??'')}"></label><label>Referência de pedido (somente documentada)<input data-gd-invoice="${index}" data-gd-invoice-field="order_number" value="${esc(invoice.order_number||'')}"></label><label>Fonte da referência<select data-gd-invoice="${index}" data-gd-invoice-field="order_number_source"><option value="unknown" ${invoice.order_number_source==='unknown'?'selected':''}>Desconhecida</option><option value="document_explicit" ${invoice.order_number_source==='document_explicit'?'selected':''}>Explícita no PDF</option><option value="admin_confirmed" ${invoice.order_number_source==='admin_confirmed'?'selected':''}>Confirmada pelo administrador</option></select></label><label>Atendimento desta entrega (min)<input type="number" min="0" data-gd-invoice="${index}" data-gd-invoice-field="service_minutes" value="${esc(invoice.service_minutes??'')}"></label><button type="button" class="gd-smallbtn" data-gd-remove-invoice="${index}">Remover NF</button></div></details></td></tr>`;
 
   const showEditorMessage = (text, type='') => { const el=document.getElementById('gdEditorMessage'); if(el){el.className='gd-statusline '+(type==='error'?'gd-alert danger':type==='ok'?'gd-alert good':'');el.textContent=text;} };
-  const confirmReview = () => {
+  const prepareForRelease = () => {
     try {
       const f=state.form;
-      if(!f||!String(f.manifest_number||'').trim()||!f.driver_id||!String(f.origin_address||'').trim()||!localToIso(f.departure_at)) throw new Error('Preencha manifesto, motorista, origem e horário de partida.');
+      if(!f||!String(f.manifest_number||'').trim()||!f.driver_id||!String(f.origin_address||'').trim()||!localToIso(f.departure_at)) throw new Error('Informe o motorista, a origem e a partida que não puderam ser identificados no PDF.');
+      if(f.review_confirmed!==true) throw new Error('Marque a confirmação de conferência administrativa antes de planejar e liberar.');
       const selectedDriver=(legacy.motoristas||[]).find((item)=>item.user_id===f.driver_id&&item.ativo!==false);
-      if(!selectedDriver) throw new Error('Selecione um motorista cadastrado e ativo antes da conferência.');
+      if(!selectedDriver) throw new Error('Selecione um motorista cadastrado e ativo.');
       f.driver_name=selectedDriver.nome||selectedDriver.email||selectedDriver.user_id;
-      if(!String(f.vehicle_plate||'').trim()||!String(f.vehicle_type||'').trim()) throw new Error('Informe placa e tipo de veículo antes da conferência.');
-      for(const key of ['max_shift_minutes','max_continuous_drive_minutes','break_minutes','safety_buffer_minutes']) if(f[key]===''||f[key]===null||f[key]===undefined||!Number.isInteger(Number(f[key]))||Number(f[key])<(key==='max_shift_minutes'?1:0)||Number(f[key])>1440) throw new Error('Preencha jornada, direção contínua, pausa e margem com minutos inteiros explícitos entre 0 e 1440 (jornada acima de zero). Consulte Configurações se necessário.');
+      if(!String(f.vehicle_plate||'').trim()||!String(f.vehicle_type||'').trim()) throw new Error('Complete placa e tipo de veículo em “Mais dados da viagem”.');
+      for(const key of ['max_shift_minutes','max_continuous_drive_minutes','break_minutes','safety_buffer_minutes']) if(f[key]===''||f[key]===null||f[key]===undefined||!Number.isInteger(Number(f[key]))||Number(f[key])<(key==='max_shift_minutes'?1:0)||Number(f[key])>1440) throw new Error('Faltam parâmetros de jornada/descanso ou margem. Cadastre os valores em Configurações; nenhum valor será presumido.');
       if(!state.invoices.length) throw new Error('Inclua ao menos uma entrega.');
       const duplicate=new Set();
       for(const invoice of state.invoices){
-        if(!String(invoice.invoice_number||'').trim()||!String(invoice.recipient||'').trim()||!String(invoice.address||'').trim()||!String(invoice.city||'').trim()||String(invoice.state||'').trim().length!==2) throw new Error('Complete NF, destinatário, endereço e cidade/UF de cada entrega.');
+        if(!String(invoice.invoice_number||'').trim()||!String(invoice.recipient||'').trim()||!String(invoice.address||'').trim()||!String(invoice.city||'').trim()||String(invoice.state||'').trim().length!==2) throw new Error('Há dados indispensáveis pendentes: NF, destinatário, endereço e cidade/UF.');
         if(invoice.volumes!==''&&(!Number.isInteger(Number(invoice.volumes))||Number(invoice.volumes)<0)) throw new Error('Volumes deve ser um número inteiro zero ou maior.');
-        if(invoice.service_minutes===''||invoice.service_minutes===null||invoice.service_minutes===undefined||!Number.isInteger(Number(invoice.service_minutes))||Number(invoice.service_minutes)<0||Number(invoice.service_minutes)>1440) throw new Error('Informe atendimento médio por entrega como minutos inteiros entre 0 e 1440, ou ajuste o tempo desta entrega em detalhes.');
-        const key=`${invoice.invoice_number}|${invoice.series||''}`;if(duplicate.has(key))throw new Error('Há NFs repetidas no manifesto.');duplicate.add(key);
+        if(invoice.service_minutes===''||invoice.service_minutes===null||invoice.service_minutes===undefined||!Number.isInteger(Number(invoice.service_minutes))||Number(invoice.service_minutes)<0||Number(invoice.service_minutes)>1440) throw new Error('Atendimento por entrega não foi identificado nem está configurado. Complete em Mais dados da viagem ou Configurações.');
+        const normalizedNumber=String(invoice.invoice_number).trim().toUpperCase().replace(/^0+/, '')||'0';
+        const key=`${normalizedNumber}|${String(invoice.series||'').trim().toUpperCase()}`;if(duplicate.has(key))throw new Error('Há NFs repetidas no manifesto. Revise a tabela antes da liberação.');duplicate.add(key);
       }
       for(const group of ruleGroups()) for(const index of group.indices){
         const rule=state.rules[index];if(rule.required===false)continue;
-        if(!rule.original_text&&!f.original_observations)throw new Error('Uma restrição está sem evidência original para conferência.');
+        if(!rule.original_text&&!f.original_observations)throw new Error('Há uma restrição sem trecho original para conferência.');
         if(['appointment','deadline'].includes(rule.kind)){
           if(!Number.isInteger(rule.target_index)||!state.invoices[rule.target_index])throw new Error(`Selecione a NF comprovada para ${ruleLabel(rule.kind)}${group.reference?` do pedido ${group.reference}`:''}.`);
           const date=rule.date||(rule.at_local||'').slice(0,10),time=rule.time||(rule.at_local||'').slice(11,16);
@@ -293,8 +318,9 @@
       }
       for(const rule of state.rules){
         if(rule.required===false) continue;
-        if(rule.kind==='vehicle_context_review'&&rule.manual_resolution!=='ppe_only') throw new Error('Resolva a ambiguidade de veículo/EPI antes de confirmar a conferência.');
-        if(!['appointment','deadline','safety_equipment','vehicle_context_review'].includes(rule.kind)&&!['confirmed','matched_from_document','not_applicable'].includes(rule.association_status)) throw new Error(`A restrição “${ruleLabel(rule.kind)}” precisa de interpretação administrativa explícita; não será liberada automaticamente.`);
+        if(rule.kind==='vehicle_context_review'&&rule.manual_resolution!=='ppe_only') throw new Error('Há uma restrição de veículo/EPI pendente de interpretação segura.');
+        if(rule.kind==='safety_equipment'&&(!(rule.items||[]).length||!rule.original_text&&!f.original_observations)) throw new Error('Os equipamentos de segurança exigem identificação e trecho original confirmados.');
+        if(!['appointment','deadline','safety_equipment','vehicle_context_review'].includes(rule.kind)&&!['confirmed','matched_from_document','not_applicable'].includes(rule.association_status)) throw new Error(`A restrição “${ruleLabel(rule.kind)}” precisa de interpretação segura antes de liberar.`);
       }
       for(const rule of state.rules) if(rule.required!==false){
         if(rule.kind==='safety_equipment') rule.association_status='matched_from_document';
@@ -303,25 +329,34 @@
       }
       state.invoices.forEach((invoice)=>{invoice.confirmed=true;});
       f.duty_confirmed=true;f.vehicle_confirmed=true;f.checklist_confirmed=true;f.review_confirmed=true;
-      renderEditor().then(()=>showEditorMessage('Conferência concluída. Os indicadores obrigatórios serão salvos junto com o manifesto.','ok'));
-    } catch(error) { showEditorMessage(error.message,'error'); }
+      return {ok:true};
+    } catch(error) {
+      const f=state.form;
+      if(f){f.duty_confirmed=false;f.vehicle_confirmed=false;f.checklist_confirmed=false;f.review_confirmed=false;}
+      state.invoices.forEach((invoice)=>{invoice.confirmed=false;});
+      return {ok:false,error:error.message||String(error)};
+    }
   };
+  const emptyToNull = (value) => String(value??'').trim() || null;
   const currentPayload = () => {
     const f=state.form;
-    if(!f || !String(f.manifest_number||'').trim() || !f.driver_id || !String(f.origin_address||'').trim() || !localToIso(f.departure_at)) throw new Error('Informe número, motorista, origem e horário de partida.');
+    if(!f || !String(f.manifest_number||'').trim()) throw new Error('Informe o número do manifesto para salvar o rascunho.');
     if(!state.file && !f.source_sha256) throw new Error('O arquivo PDF original é obrigatório para salvar o primeiro rascunho.');
-    if(!state.invoices.length || state.invoices.some((x)=>!String(x.invoice_number||'').trim() || !String(x.recipient||'').trim() || !String(x.address||'').trim() || !String(x.city||'').trim() || String(x.state||'').trim().length!==2 || x.service_minutes==='' || x.service_minutes===null || !x.confirmed)) throw new Error('Revise e confirme número, destinatário, endereço, cidade/UF e tempo de atendimento de todas as NFs.');
+    if(!state.invoices.length) throw new Error('Inclua ao menos uma linha de NF; nenhum documento fictício será criado.');
     const ids=new Set();
     const stopsById=new Map();
-    state.invoices.forEach((x,i)=>{
+    state.invoices.forEach((x)=>{
       if(!x.id) x.id=uuid(); if(!x.stop_id) x.stop_id=uuid();
-      if(ids.has(String(x.invoice_number)+'|'+String(x.series||''))) throw new Error('Há NFs repetidas no mesmo manifesto.');
-      ids.add(String(x.invoice_number)+'|'+String(x.series||''));
+      const invoiceNumber=emptyToNull(x.invoice_number), series=emptyToNull(x.series)||'';
+      if(invoiceNumber){const key=`${invoiceNumber}|${series}`;if(ids.has(key)) throw new Error('Há NFs repetidas no mesmo manifesto.');ids.add(key);}
+      const recipient=emptyToNull(x.recipient),address=emptyToNull(x.address),city=emptyToNull(x.city),stateCode=emptyToNull(x.state)?.toUpperCase()||null;
+      const serviceMinutes=numberOrNull(x.service_minutes);
       const existing=stopsById.get(x.stop_id);
-      if(existing && [existing.address,existing.city,existing.state].join('|')!==[x.address,x.city,String(x.state).toUpperCase()].join('|')) throw new Error('As NFs vinculadas à mesma parada têm endereços diferentes. Separe as paradas antes de salvar.');
-      if(existing && existing.service_minutes!==Number(x.service_minutes)) throw new Error('As NFs da mesma parada precisam compartilhar o mesmo tempo de atendimento; ajuste os valores antes de salvar.');
-      if(!existing) stopsById.set(x.stop_id,{id:x.stop_id,sequence:stopsById.size+1,recipient:x.recipient,address:x.address,city:x.city,state:String(x.state).toUpperCase(),service_minutes:Number(x.service_minutes),window_start:null,window_end:null,deadline_at:null,rest_allowed:false,confirmed:x.confirmed,invoices:[]});
-      stopsById.get(x.stop_id).invoices.push({id:x.id,invoice_number:x.invoice_number,series:x.series||'',access_key:x.access_key||null,recipient:x.recipient,address:x.address,city:x.city,state:String(x.state).toUpperCase(),volumes:numberOrNull(x.volumes),real_weight_kg:numberOrNull(x.real_weight_kg),taxed_weight_kg:numberOrNull(x.taxed_weight_kg),invoice_value:numberOrNull(x.invoice_value),order_number:x.order_number||null,order_number_source:x.order_number_source||'unknown'});
+      if(existing && [existing.address,existing.city,existing.state].join('|')!==[address,city,stateCode].join('|')) throw new Error('As NFs vinculadas à mesma parada têm endereços diferentes. Separe as paradas antes de salvar.');
+      if(existing && existing.service_minutes!==serviceMinutes) throw new Error('As NFs da mesma parada precisam compartilhar o mesmo tempo de atendimento; ajuste os valores antes de salvar.');
+      if(!existing) stopsById.set(x.stop_id,{id:x.stop_id,sequence:stopsById.size+1,recipient,address,city,state:stateCode,service_minutes:serviceMinutes,window_start:null,window_end:null,deadline_at:null,rest_allowed:false,confirmed:x.confirmed===true,invoices:[]});
+      else existing.confirmed=existing.confirmed&&x.confirmed===true;
+      stopsById.get(x.stop_id).invoices.push({id:x.id,invoice_number:invoiceNumber,series,access_key:emptyToNull(x.access_key),recipient,address,city,state:stateCode,volumes:numberOrNull(x.volumes),real_weight_kg:numberOrNull(x.real_weight_kg),taxed_weight_kg:numberOrNull(x.taxed_weight_kg),invoice_value:numberOrNull(x.invoice_value),order_number:emptyToNull(x.order_number),order_number_source:x.order_number_source||'unknown'});
     });
     const invoices=state.invoices;
     const restrictions=state.rules.map((r,index)=>{
@@ -337,15 +372,17 @@
       if(r.required && ['unresolved','needs_review'].includes(association)) association='unresolved';
       return {id:r.id||uuid(),stop_id:stopId,invoice_id:invoiceId,kind:r.kind||'other',scope,order_number:r.order_number||r.excluded_order_number||null,required:r.required!==false,association_status:association,original_text:r.original_text||state.form.original_observations,rule:{...r,scope,association_status:association,original_text:r.original_text||state.form.original_observations,target_index:r.target_index??null}};
     });
-    return {id:f.id,manifest_number:String(f.manifest_number).trim(),issue_date:f.issue_date||null,driver_id:f.driver_id,driver_name:f.driver_name||null,vehicle_plate:f.vehicle_plate||null,vehicle_type:f.vehicle_type||null,freight_number:f.freight_number||null,origin_address:String(f.origin_address).trim(),departure_at:localToIso(f.departure_at),duty:{max_shift_minutes:numberOrNull(f.max_shift_minutes),max_continuous_drive_minutes:numberOrNull(f.max_continuous_drive_minutes),break_minutes:numberOrNull(f.break_minutes),safety_buffer_minutes:numberOrNull(f.safety_buffer_minutes)},duty_confirmed:!!f.duty_confirmed,vehicle_confirmed:!!f.vehicle_confirmed,checklist_confirmed:!!f.checklist_confirmed,review_confirmed:!!f.review_confirmed,original_observations:f.original_observations||'',totals:{invoice_count:invoices.length,volumes:numberOrNull(f.total_volumes),real_weight_kg:numberOrNull(f.real_weight_kg),taxed_weight_kg:numberOrNull(f.taxed_weight_kg),invoice_value:numberOrNull(f.total_invoice_value)},parsed_header:f.parsed_header||{},source_sha256:f.source_sha256||state.fileHash,source_pdf_path:f.source_pdf_path||`manifestos/${f.id}/${f.source_sha256||state.fileHash}.pdf`,stops:[...stopsById.values()],restrictions};
+    return {id:f.id,manifest_number:String(f.manifest_number).trim(),issue_date:f.issue_date||null,driver_id:f.driver_id||null,driver_name:f.driver_name||null,vehicle_plate:f.vehicle_plate||null,vehicle_type:f.vehicle_type||null,freight_number:f.freight_number||null,origin_address:emptyToNull(f.origin_address),departure_at:localToIso(f.departure_at),duty:{max_shift_minutes:numberOrNull(f.max_shift_minutes),max_continuous_drive_minutes:numberOrNull(f.max_continuous_drive_minutes),break_minutes:numberOrNull(f.break_minutes),safety_buffer_minutes:numberOrNull(f.safety_buffer_minutes)},duty_confirmed:!!f.duty_confirmed,vehicle_confirmed:!!f.vehicle_confirmed,checklist_confirmed:!!f.checklist_confirmed,review_confirmed:!!f.review_confirmed,original_observations:f.original_observations||'',totals:{invoice_count:invoices.length,volumes:numberOrNull(f.total_volumes),real_weight_kg:numberOrNull(f.real_weight_kg),taxed_weight_kg:numberOrNull(f.taxed_weight_kg),invoice_value:numberOrNull(f.total_invoice_value)},parsed_header:f.parsed_header||{},source_sha256:f.source_sha256||state.fileHash,source_pdf_path:f.source_pdf_path||`manifestos/${f.id}/${f.source_sha256||state.fileHash}.pdf`,stops:[...stopsById.values()],restrictions};
   };
-  const saveDraft = async (calculate) => {
+  const saveDraft = async (mode='draft') => {
     const message=document.getElementById('gdEditorMessage'); if(message)message.textContent='';
+    const releaseRequested=mode==='release';
+    if(releaseRequested&&state.completionBusy)return;
+    if(releaseRequested){state.completionBusy=true;setEditorBusy(true);const button=document.getElementById('gdComplete');if(button){button.disabled=true;button.textContent='Processando…';}}
     const previousSha=state.form?.source_sha256||'';
     const previousPath=state.form?.source_pdf_path||'';
-    let uploadedThisAttempt=false;
-    let draftSaved=false;
     try {
+      const review=releaseRequested?prepareForRelease():{ok:true};
       if(state.fileHash && state.manifests.some((m)=>m.hash_pdf===state.fileHash) && state.active===state.form.id && !state.form.source_pdf_path) throw new Error('Este PDF já está registrado.');
       const payload=currentPayload();
       const stopIds=payload.stops.map((s)=>String(s.id));
@@ -357,22 +394,43 @@
         const form=new FormData(); form.append('file',state.file,state.file.name); form.append('manifest_id',payload.id);
         showEditorMessage('Enviando PDF ao Storage privado…');
         const upload=await invoke(form);
-        payload.source_sha256=upload.sha256; payload.source_pdf_path=upload.path; state.form.source_sha256=upload.sha256; state.form.source_pdf_path=upload.path; state.fileHash=upload.sha256; uploadedThisAttempt=true;
+        payload.source_sha256=upload.sha256; payload.source_pdf_path=upload.path; state.form.source_sha256=upload.sha256; state.form.source_pdf_path=upload.path; state.fileHash=upload.sha256;
       }
-      showEditorMessage('Salvando rascunho e restrições…');
-      const saved=await invoke({action:'create-draft',manifest:payload}); draftSaved=true; state.file=null; state.active=saved.id; state.form.id=saved.id; state.form.status=saved.status||'draft';
-      if(calculate){
-        showEditorMessage('Calculando previsões por matriz e geometria Google Routes…');
-        const route=await invoke({action:'save-route',id:saved.id,sequence:state.sequence.length?state.sequence:undefined});
-        state.route=route.route; state.routeId=route.route_id; state.form.status=route.status||'planned'; showEditorMessage('Rota calculada e salva para revisão; confirme margens e restrições antes de liberar.','ok');
-        await renderEditor(); renderRoute(route.route,route.route_id);
-      } else {
-        showEditorMessage('Rascunho salvo. A importação permanece pendente até revisão e roteirização.','ok');
+      showEditorMessage('Salvando manifesto…');
+      const saved=await invoke({action:'create-draft',manifest:payload}); state.file=null; state.active=saved.id; state.form.id=saved.id; state.form.status=saved.status||'draft'; state.route=null; state.routeId=null;
+      if(!releaseRequested){
+        showEditorMessage('Rascunho salvo; nenhuma entrega foi liberada.','ok');
+        await loadAdminData(); await renderEditor(); return;
+      }
+      if(!review.ok){
         await loadAdminData(); await renderEditor();
+        showEditorMessage(`Rascunho salvo. Liberação pendente: ${review.error}`,'error'); return;
       }
+      showEditorMessage('Calculando a sequência sugerida…');
+      let planned;
+      try { planned=await invoke({action:'save-route',id:saved.id}); }
+      catch(routeError){state.route=null;state.routeId=null;state.form.status='draft';await loadAdminData().catch(()=>{});await renderEditor();showEditorMessage(`Rascunho salvo. Liberação pendente: ${routeError.message}`,'error');return;}
+      if(!planned.route?.feasible||!planned.route_id){
+        state.route=planned.route||null;state.routeId=null;state.form.status='draft';await renderEditor();
+        if(state.route)renderRoute(state.route,null);
+        showEditorMessage(`Rascunho salvo. A rota não está liberada: ${(planned.blockers||[]).join(' ')||'revise as pendências informadas.'}`,'error');return;
+      }
+      state.route=planned.route;state.routeId=planned.route_id;state.form.status='planned';
+      showEditorMessage('Rota validada. Liberando as entregas ao motorista…');
+      let released;
+      try { released=await invoke({action:'release',id:saved.id,route_id:planned.route_id}); }
+      catch(releaseError){
+        await loadAdminData().catch(()=>{}); await loadManifest(saved.id).catch(()=>{});
+        showEditorMessage(`Rota calculada e salva; a liberação ainda não foi confirmada: ${releaseError.message}. Atualize e verifique o estado do manifesto antes de tentar novamente.`,'error'); return;
+      }
+      state.form.status='released';
+      await loadAdminData().catch(()=>{});
+      await loadManifest(saved.id);
+      showEditorMessage(`${released.released_invoices} entrega(s) vinculada(s) ao motorista e liberada(s).`,'ok');
     } catch (error) {
-      if(uploadedThisAttempt&&!draftSaved){state.form.source_sha256=previousSha;state.form.source_pdf_path=previousPath;}
       showEditorMessage(error.message,'error');
+    } finally {
+      if(releaseRequested){state.completionBusy=false;setEditorBusy(false);const button=document.getElementById('gdComplete');if(button){button.disabled=false;button.textContent='Salvar e liberar para o motorista';}}
     }
   };
   const renderRoute = (route, routeId) => {
@@ -381,25 +439,10 @@
     const stopsById=new Map((state.invoices||[]).map((x)=>[x.stop_id,x]));
     const routeStops=state.activeDetail?.stops||[];
     const nameById=new Map(routeStops.map((s)=>[s.id,s.destinatario]));
-    const sequenceHtml=seq.map((id,i)=>`<div class="gd-order-item"><b>${i+1}.</b><div class="gd-order-text"><b>${esc(nameById.get(id)||stopsById.get(id)?.recipient||id)}</b><small>${esc(fmt(arrivals.get(id)?.arrival_at))} · conclusão ${esc(fmt(arrivals.get(id)?.completion_at))}</small></div><button class="gd-smallbtn" data-gd-shift="${i}" data-dir="-1" ${i===0?'disabled':''}>↑</button><button class="gd-smallbtn" data-gd-shift="${i}" data-dir="1" ${i===seq.length-1?'disabled':''}>↓</button></div>`).join('');
-    const canEditRoute=['draft','planned'].includes(state.form?.status);
-    container.innerHTML=`<div class="gd-card"><h3>Resultado do cálculo</h3><div class="gd-stat"><div><span>Distância</span><b>${route.metrics?.distance_meters!=null?(Number(route.metrics.distance_meters)/1000).toFixed(1)+' km':'—'}</b></div><div><span>Conclusão estimada (margem aplicada por trecho)</span><b>${esc(fmt(route.metrics?.estimated_completion_at))}</b></div><div><span>Margem por trecho</span><b>${esc(state.form?.safety_buffer_minutes??'—')} min</b></div><div><span>Tráfego</span><b>${route.traffic_aware?'estimativa TRAFFIC_AWARE':'não considerado'}</b></div><div><span>Viabilidade (servidor)</span><b>${route.feasible?'Viável':'Bloqueada'}</b></div></div><p class="gd-muted">A estimativa do servidor considera a margem configurada em cada trecho. Previsões não garantem horário de chegada.</p>${route.metrics?.map_warning?`<div class="gd-alert">${esc(route.metrics.map_warning)}</div>`:''}${(route.metrics?.blockers||[]).map((x)=>`<div class="gd-alert danger">${esc(x)}</div>`).join('')}<div id="gdRouteMap" class="gd-map"></div><h3>Sequência atual</h3>${sequenceHtml}${canEditRoute?'<div class="gd-toolbar"><button class="btn ghost" id="gdRecalcOrder">Recalcular nesta sequência</button></div>':''}</div>`;
-    container.querySelectorAll('[data-gd-shift]').forEach((button)=>button.addEventListener('click',()=>{
-      const i=Number(button.dataset.gdShift), j=i+Number(button.dataset.dir); if(j<0||j>=seq.length)return;
-      const changed=seq.slice(); [changed[i],changed[j]]=[changed[j],changed[i]]; state.sequence=changed;
-      if(state.activeDetail) state.activeDetail.stops.sort((a,b)=>changed.indexOf(a.id)-changed.indexOf(b.id));
-      saveDraft(true);
-    }));
-    const recalc=container.querySelector('#gdRecalcOrder'); if(recalc)recalc.addEventListener('click',()=>{state.sequence=seq.slice();saveDraft(true);});
+    const sequenceHtml=seq.map((id,i)=>`<div class="gd-order-item"><b>${i+1}.</b><div class="gd-order-text"><b>${esc(nameById.get(id)||stopsById.get(id)?.recipient||id)}</b><small>${esc(fmt(arrivals.get(id)?.arrival_at))} · conclusão ${esc(fmt(arrivals.get(id)?.completion_at))}</small></div></div>`).join('');
+    container.innerHTML=`<div class="gd-card"><h3>Resultado do cálculo</h3><div class="gd-stat"><div><span>Distância</span><b>${route.metrics?.distance_meters!=null?(Number(route.metrics.distance_meters)/1000).toFixed(1)+' km':'—'}</b></div><div><span>Conclusão estimada (margem aplicada por trecho)</span><b>${esc(fmt(route.metrics?.estimated_completion_at))}</b></div><div><span>Margem por trecho</span><b>${esc(state.form?.safety_buffer_minutes??'—')} min</b></div><div><span>Tráfego</span><b>${route.traffic_aware?'estimativa TRAFFIC_AWARE':'não considerado'}</b></div><div><span>Viabilidade (servidor)</span><b>${route.feasible?'Viável':'Bloqueada'}</b></div></div><p class="gd-muted">A estimativa do servidor considera a margem configurada em cada trecho. Previsões não garantem horário de chegada.</p>${route.metrics?.map_warning?`<div class="gd-alert">${esc(route.metrics.map_warning)}</div>`:''}${(route.metrics?.blockers||[]).map((x)=>`<div class="gd-alert danger">${esc(x)}</div>`).join('')}<div id="gdRouteMap" class="gd-map"></div><h3>Sequência atual</h3>${sequenceHtml}</div>`;
     drawMap('gdRouteMap',route,state.activeDetail?.stops||[]);
   };
-  const releaseManifest = async () => {
-    if(!state.active || !state.routeId) { showEditorMessage('Calcule e revise uma rota viável antes de liberar.','error'); return; }
-    if(!confirm('Liberar todas as NFs deste manifesto para o motorista selecionado? Esta ação cria entregas pendentes no fluxo existente.'))return;
-    try { showEditorMessage('Validando restrições e liberando atomicamente…'); const result=await invoke({action:'release',id:state.active,route_id:state.routeId}); showEditorMessage(`${result.released_invoices} entregas liberadas. A baixa individual continua no fluxo atual.`,'ok'); await loadAdminData(); await loadManifest(state.active); }
-    catch(error){showEditorMessage(error.message,'error');}
-  };
-
   // Navigation, detail loading, and DOM events are installed after the legacy app has rendered.
   const drawMap = (containerId, route, stops=[]) => {
     const node=document.getElementById(containerId); if(!node||!window.L)return;
@@ -516,13 +559,30 @@
       const percent=ordered.length?Math.round(done/ordered.length*100):0;
       const routeArrival=new Map((active?.chegadas||[]).map((x)=>[x.stop_id,x]));
       const nextStop=next?.stop;const appointment=nextStop?.janela_inicio||nextStop?.janela_fim?`${fmt(nextStop.janela_inicio)}–${fmt(nextStop.janela_fim)}`:'Sem horário de recebimento cadastrado';const deadline=nextStop?.prazo_ate?fmt(nextStop.prazo_ate):'Sem prazo cadastrado';
-      return `<div class="panel gd-manifestDriver"><h2>Manifesto ${esc(manifest.numero_manifesto)} · ${esc(manifest.status)}</h2><div class="gd-stat"><div><span>Total</span><b>${ordered.length}</b></div><div><span>Realizadas</span><b>${done}</b></div><div><span>Pendentes</span><b>${ordered.length-done}</b></div><div><span>Conclusão</span><b>${percent}%</b></div></div><div class="gd-progress"><span style="width:${percent}%"></span></div><p><b>Próxima entrega:</b> ${esc(next?.invoice.destinatario||'Todas concluídas')}</p>${next?`<p>NF ${esc(next.invoice.numero_nf)} · ${esc([next.invoice.cidade,next.invoice.uf].filter(Boolean).join('/'))}<br>${esc(next.invoice.endereco)}<br>Agendamento: ${esc(appointment)} · prazo: ${esc(deadline)}<br>Previsão de chegada: ${esc(fmt(routeArrival.get(next.stop?.id)?.arrival_at))}</p><button class="btn orange full" data-gd-start-delivery="${esc(next.invoice.entrega_id)}" data-gd-start-manifest="${esc(manifest.id)}">Iniciar próxima entrega</button>`:''}<details><summary>Sequência e observações</summary><div class="gd-list">${ordered.map((x,i)=>`<div class="gd-order-item"><b>${i+1}.</b><div class="gd-order-text"><b>${esc(x.invoice.destinatario)}</b><small>NF ${esc(x.invoice.numero_nf)} · ${esc(x.invoice.delivery_status||'pendente')} · ${esc(fmt(routeArrival.get(x.stop?.id)?.arrival_at))}</small></div></div>`).join('')}</div><div class="gd-observations">${esc(manifest.observacoes_originais||'Sem observações registradas.')}</div></details><div class="gd-toolbar">${manifest.status==='completed'?'':`<button class="btn ghost" data-gd-driver-reorder="${esc(manifest.id)}">Alterar sequência</button>`}<span class="gd-muted">Interaja somente após parar em local seguro. O navegador pode limitar GPS em segundo plano. Horários são estimativas da rota, não garantia de chegada.</span></div></div>`;
+      const observations=manifest.observacoes_originais||'Sem observações operacionais registradas.';
+      return `<div class="panel gd-manifestDriver"><h2>Manifesto ${esc(manifest.numero_manifesto)} · ${esc(manifest.status)}</h2><div class="gd-stat"><div><span>Total</span><b>${ordered.length}</b></div><div><span>Realizadas</span><b>${done}</b></div><div><span>Pendentes</span><b>${ordered.length-done}</b></div><div><span>Conclusão</span><b>${percent}%</b></div></div><div class="gd-progress"><span style="width:${percent}%"></span></div><p><b>Próxima entrega:</b> ${esc(next?.invoice.destinatario||'Todas concluídas')}</p>${next?`<p>NF ${esc(next.invoice.numero_nf)} · ${esc([next.invoice.cidade,next.invoice.uf].filter(Boolean).join('/'))}<br>${esc(next.invoice.endereco)}<br>Volumes: ${esc(next.invoice.volumes??'—')}<br>Agendamento: ${esc(appointment)} · prazo limite: ${esc(deadline)}<br>Previsão de chegada: ${esc(fmt(routeArrival.get(next.stop?.id)?.arrival_at))}</p><button class="btn orange full" data-gd-start-delivery="${esc(next.invoice.entrega_id)}" data-gd-start-manifest="${esc(manifest.id)}">Iniciar próxima entrega</button>`:''}<h3>Sequência sugerida</h3><div class="gd-list">${ordered.map((x,i)=>{const stop=x.stop;const slot=stop?.janela_inicio||stop?.janela_fim?`${fmt(stop.janela_inicio)}–${fmt(stop.janela_fim)}`:'Sem agendamento registrado';const due=stop?.prazo_ate?fmt(stop.prazo_ate):'Sem prazo limite registrado';return `<div class="gd-order-item"><b>${i+1}.</b><div class="gd-order-text"><b>${esc(x.invoice.destinatario||'Destinatário pendente')}</b><small>NF ${esc(x.invoice.numero_nf||'—')} · ${esc(x.invoice.volumes??'—')} volume(s) · ${esc(x.invoice.delivery_status||'pendente')}</small><small>${esc(x.invoice.endereco||'Endereço pendente')} · ${esc([x.invoice.cidade,x.invoice.uf].filter(Boolean).join('/'))}</small><small>Agendamento: ${esc(slot)} · Prazo limite: ${esc(due)} · Chegada estimada: ${esc(fmt(routeArrival.get(stop?.id)?.arrival_at))}</small></div></div>`;}).join('')}</div><div class="gd-observations"><b>Observações operacionais</b><br>${esc(observations)}</div><div class="gd-toolbar">${manifest.status==='completed'?'':`<button class="btn ghost" data-gd-driver-reorder="${esc(manifest.id)}">Alterar sequência</button>`}<span class="gd-muted">Interaja somente após parar em local seguro. O navegador pode limitar GPS em segundo plano. Horários são estimativas da rota, não garantia de chegada.</span></div></div>`;
     }).join('');
     root.insertAdjacentHTML('beforeend',html);
     root.querySelectorAll('[data-gd-start-delivery]').forEach((b)=>b.addEventListener('click',async()=>{try{if(!b.dataset.gdStartDelivery||!b.dataset.gdStartManifest||!window.iniciarBaixa)return;await invoke({action:'start-manifest',id:b.dataset.gdStartManifest});await window.iniciarBaixa(b.dataset.gdStartDelivery);refreshDriver();}catch(error){showError(error);}}));
     root.querySelectorAll('[data-gd-driver-reorder]').forEach((b)=>b.addEventListener('click',()=>openReorder(b.dataset.gdDriverReorder)));
   };
 
+  const scheduleDriverRefresh = () => {
+    if(state.driverRefreshTimer)clearTimeout(state.driverRefreshTimer);
+    state.driverRefreshTimer=setTimeout(()=>{
+      state.driverRefreshTimer=null;
+      if(legacy.perfil?.perfil==='motorista'&&document.visibilityState==='visible')legacy.carregarEntregas().catch((error)=>console.warn('Atualização de entregas:',error.message));
+    },350);
+  };
+  const ensureDriverRealtime = () => {
+    const userId=legacy.perfil?.perfil==='motorista'?legacy.perfil.user_id:null;
+    if(!userId||!legacy.sb?.channel||state.driverChannelUser===userId)return;
+    if(state.driverChannel)legacy.sb.removeChannel?.(state.driverChannel);
+    state.driverChannelUser=userId;
+    state.driverChannel=legacy.sb.channel(`global-driver-deliveries-${userId}`).on('postgres_changes',{
+      event:'INSERT',schema:'public',table:'global_entregas',filter:`motorista_id=eq.${userId}`
+    },scheduleDriverRefresh).subscribe();
+  };
   const install = () => {
     addStyles();addPage();addNavigation();
     document.getElementById('gdNew')?.addEventListener('click',()=>newManifest().catch(showError));
@@ -531,9 +591,10 @@
     const originalShow=window.show;
     if(typeof originalShow==='function')window.show=function(id,button){originalShow(id,button);openPageHandler(id);};
     const originalRender=window.renderEntregas;
-    if(typeof originalRender==='function')window.renderEntregas=function(){originalRender();if(legacy.perfil?.perfil==='motorista'){renderDriverCards();refreshDriver();}};
+    if(typeof originalRender==='function')window.renderEntregas=function(){originalRender();if(legacy.perfil?.perfil==='motorista'){ensureDriverRealtime();renderDriverCards();refreshDriver();}};
     if(legacy.perfil?.perfil==='admin'){addNavigation();}
-    if(legacy.perfil?.perfil==='motorista')refreshDriver();
+    if(legacy.perfil?.perfil==='motorista'){ensureDriverRealtime();refreshDriver();}
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&legacy.perfil?.perfil==='motorista')scheduleDriverRefresh();});
   };
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else install();
 

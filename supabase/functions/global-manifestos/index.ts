@@ -252,12 +252,38 @@ async function routeGeometry(origin: any, stops: any[], sequence: string[], depa
   return { encoded_polyline: route.polyline.encodedPolyline, leg_points: legPoints, distance_meters: route.distanceMeters ?? null, duration: route.duration ?? null };
 }
 
+function routePreflight(manifest: any, detailData: any, origin: any, departureAt: string | null) {
+  const blockers: string[] = [];
+  const duty = manifest.jornada || {};
+  const stops = detailData.stops || [];
+  const invoices = detailData.invoices || [];
+  const isPlanning = ["draft", "planned"].includes(manifest.status);
+  const validInteger = (value: any, min: number, max = Number.MAX_SAFE_INTEGER) =>
+    value !== null && value !== undefined && value !== "" && Number.isInteger(Number(value)) && Number(value) >= min && Number(value) <= max;
+
+  if (isPlanning && !manifest.motorista_id) blockers.push("Selecione um motorista antes de calcular a rota.");
+  if (isPlanning && (!String(manifest.placa || "").trim() || !String(manifest.tipo_veiculo || "").trim() || manifest.veiculo_confirmado !== true)) blockers.push("Confirme placa, tipo e veículo antes de calcular a rota.");
+  if (isPlanning && (manifest.jornada_confirmada !== true || manifest.checklist_confirmado !== true || manifest.revisao_administrativa !== true)) blockers.push("Conclua a conferência administrativa, jornada e checklist antes de calcular a rota.");
+  if (!origin || (!String(origin.address || "").trim() && !origin.location)) blockers.push("Confirme o endereço real de origem antes de calcular a rota.");
+  if (!departureAt) blockers.push("Informe data e hora de partida antes de calcular a rota.");
+  const bufferValid = !Object.prototype.hasOwnProperty.call(duty, "safety_buffer_minutes") || validInteger(duty.safety_buffer_minutes, 0, 1440);
+  if (!validInteger(duty.max_shift_minutes, 1, 1440) || !validInteger(duty.max_continuous_drive_minutes, 0, 1440) || !validInteger(duty.break_minutes, 0, 1440) || !bufferValid) blockers.push("Informe e confirme jornada, direção contínua, pausas e margem; nenhum valor operacional é presumido.");
+  if (!stops.length) blockers.push("Inclua ao menos uma parada antes de calcular a rota.");
+  if (stops.length > 24) blockers.push("A rota excede o limite operacional de 24 paradas.");
+  if (stops.some((stop: any) => (isPlanning && stop.dados_confirmados !== true) || !String(stop.destinatario || "").trim() || !String(stop.endereco || "").trim() || !String(stop.cidade || "").trim() || String(stop.uf || "").trim().length !== 2 || !validInteger(stop.minutos_atendimento, 0, 1440))) blockers.push("Confirme destinatário, endereço, cidade/UF e tempo de atendimento de todas as paradas.");
+  if (!invoices.length || invoices.some((invoice: any) => !String(invoice.numero_nf || "").trim() || !String(invoice.destinatario || "").trim() || !String(invoice.endereco || "").trim() || !String(invoice.cidade || "").trim() || String(invoice.uf || "").trim().length !== 2)) blockers.push("Complete e confira número da NF, destinatário e endereço de cada nota antes de calcular a rota.");
+  if (!restrictionsResolved(detailData)) blockers.push("Há restrições operacionais obrigatórias pendentes de confirmação.");
+  return [...new Set(blockers)];
+}
+
 async function calculate(db: any, manifest: any, detailData: any, options: any = {}) {
   const stops = normalizeStops(detailData);
   const fixed = Array.isArray(options.sequence) ? options.sequence.map(String) : null;
   const depart = options.departure_at || manifest.partida_em;
   const origin = options.origin || { address: manifest.endereco_origem };
   const orderedStops = fixed ? stops : stops;
+  const preflight = routePreflight(manifest, detailData, origin, depart);
+  if (preflight.length) return { result: { feasible: false, blocked: true, blockers: preflight, sequence: [], arrivals: [], source: "google_routes_api" }, trafficAware: false };
   if (!depart) return { result: { feasible: false, blocked: true, blockers: ["Horário de partida não confirmado"], sequence: [], arrivals: [] }, trafficAware: false };
   if (stops.length > 24) return { result: { feasible: false, blocked: true, blockers: ["A rota excede 24 paradas"], sequence: [], arrivals: [] }, trafficAware: false };
   const points = [origin, ...orderedStops.map((s: any) => ({ address: s.address }))];
@@ -312,7 +338,19 @@ async function uploadPdf(db: any, req: Request, user: any) {
   if (bucketError || !bucket || bucket.public !== false) throw Object.assign(new Error("O Storage não está privado ou indisponível"), { status: 503 });
   const path = `manifestos/${manifestoId}/${sha}.pdf`;
   const { error } = await db.storage.from("global-entregas").upload(path, new Uint8Array(bytes), { contentType: "application/pdf", upsert: false, cacheControl: "0" });
-  if (error) throw Object.assign(new Error(error.message.includes("Duplicate") ? "Documento já enviado" : "Não foi possível armazenar o manifesto"), { status: 409 });
+  if (error) {
+    const duplicate = /duplicate|already exists/i.test(error.message || "");
+    if (duplicate) {
+      const { data: existing, error: readError } = await db.storage.from("global-entregas").download(path);
+      if (!readError && existing) {
+        const existingBytes = await existing.arrayBuffer();
+        if (existingBytes.byteLength === bytes.byteLength && hashHex(await crypto.subtle.digest("SHA-256", existingBytes)) === sha) {
+          return { path, sha256: sha, manifest_id: manifestoId, uploaded_by: user.id };
+        }
+      }
+    }
+    throw Object.assign(new Error(duplicate ? "Documento já enviado" : "Não foi possível armazenar o manifesto"), { status: 409 });
+  }
   return { path, sha256: sha, manifest_id: manifestoId, uploaded_by: user.id };
 }
 
@@ -362,8 +400,10 @@ Deno.serve(async (req: Request) => {
       if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
       const p = body.manifest;
       if (!p || typeof p !== "object" || Array.isArray(p) || !uuid(p.id) || !/^[a-f0-9]{64}$/.test(String(p.source_sha256 || "")) || p.source_pdf_path !== `manifestos/${p.id}/${p.source_sha256}.pdf`) throw Object.assign(new Error("Documento ou caminho de PDF inválido"), { status: 400 });
-      const selectedDriver = await loadActiveDriver(db, p.driver_id);
-      p.driver_name = String(selectedDriver.nome || selectedDriver.email || selectedDriver.user_id);
+      const hasDriver = p.driver_id !== null && p.driver_id !== undefined && String(p.driver_id).trim() !== "";
+      const selectedDriver = hasDriver ? await loadActiveDriver(db, p.driver_id) : null;
+      p.driver_id = selectedDriver?.user_id || null;
+      p.driver_name = selectedDriver ? String(selectedDriver.nome || selectedDriver.email || selectedDriver.user_id) : null;
       const { data: previousManifest, error: previousError } = await db.from("global_manifestos").select("hash_pdf,caminho_pdf").eq("id", p.id).maybeSingle();
       if (previousError) throw Object.assign(new Error("Não foi possível validar o PDF já associado ao rascunho"), { status: 500 });
       const cleanupCandidate = !(previousManifest?.hash_pdf === p.source_sha256 && previousManifest?.caminho_pdf === p.source_pdf_path);
@@ -415,7 +455,10 @@ Deno.serve(async (req: Request) => {
       if (!["draft", "planned"].includes(manifest.status)) throw Object.assign(new Error("Somente rascunhos podem ser roteirizados"), { status: 409 });
       const data = await detail(db, manifest, false, true);
       const { result, trafficAware } = await calculate(db, manifest, data, { sequence: body.sequence });
-      if (op === "calculate-route" || !result.feasible) return response(req, { route: routeDocument(result, trafficAware), blockers: result.blockers || [] }, result.feasible ? 200 : 422);
+      if (op === "calculate-route" || !result.feasible) {
+        const blockers = result.blockers || [];
+        return response(req, { route: routeDocument(result, trafficAware), blockers, ...(result.feasible ? {} : { error: blockers.join(" ") }) }, result.feasible ? 200 : 422);
+      }
       const route = routeDocument(result, trafficAware);
       const { data: routeId, error } = await db.rpc("global_manifesto_planejar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: route });
       if (error) throw Object.assign(new Error("A rota calculada não pôde ser salva; revise o checklist e as restrições"), { status: 409 });

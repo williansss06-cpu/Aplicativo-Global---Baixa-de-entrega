@@ -288,3 +288,68 @@ BEGIN
   END IF;
 END $$;
 SELECT 'PASS: duas NFs em uma parada, com entregas individuais' AS result;
+
+
+-- Rascunho incompleto é armazenado sem inventar valores; rota e liberação continuam bloqueadas.
+DO $$
+DECLARE
+  v_manifest uuid := '20000000-0000-4000-8000-000000000003';
+  v_stop uuid := '30000000-0000-4000-8000-000000000004';
+  v_invoice uuid := '40000000-0000-4000-8000-000000000005';
+  v_route uuid := '50000000-0000-4000-8000-000000000003';
+  v_hash text := repeat('e',64);
+  v_payload jsonb;
+  v_route_doc jsonb;
+  v_blocked boolean;
+BEGIN
+  v_payload := jsonb_build_object(
+    'id',v_manifest,'manifest_number','TEST-PARTIAL-DRAFT','driver_id','10000000-0000-4000-8000-000000000002',
+    'driver_name','Motorista Um','vehicle_plate','TEST123','vehicle_type','Fiorino',
+    'origin_address','Mundial, Estrada Velha Guarulhos-São Miguel, 1971, Guarulhos - SP, Brasil',
+    'departure_at','2026-12-01T07:00:00-03:00',
+    'duty',jsonb_build_object('max_shift_minutes',720,'max_continuous_drive_minutes',0,'break_minutes',0,'safety_buffer_minutes',0),
+    'duty_confirmed',true,'vehicle_confirmed',true,'checklist_confirmed',true,'review_confirmed',true,
+    'source_sha256',v_hash,'source_pdf_path','manifestos/'||v_manifest::text||'/'||v_hash||'.pdf',
+    'stops',jsonb_build_array(jsonb_build_object(
+      'id',v_stop,'recipient','','address','','city','','state','','service_minutes',null,'confirmed',false,
+      'invoices',jsonb_build_array(jsonb_build_object('id',v_invoice,'invoice_number','','series','1','recipient','','address','','city','','state',''))
+    )),
+    'restrictions','[]'::jsonb
+  );
+  PERFORM public.global_manifesto_salvar_rascunho('10000000-0000-4000-8000-000000000001',v_payload);
+  IF NOT EXISTS (SELECT 1 FROM public.global_manifesto_paradas WHERE id=v_stop AND destinatario IS NULL AND endereco IS NULL AND cidade IS NULL AND uf IS NULL AND minutos_atendimento IS NULL AND dados_confirmados=false) OR
+     NOT EXISTS (SELECT 1 FROM public.global_manifesto_entregas WHERE id=v_invoice AND numero_nf IS NULL AND destinatario IS NULL AND endereco IS NULL AND cidade IS NULL AND uf IS NULL) THEN
+    RAISE EXCEPTION 'TEST_FAILED: campos pendentes do rascunho não foram preservados como NULL';
+  END IF;
+
+  v_route_doc := jsonb_build_object('feasible',true,'source','google_routes_api','sequence',jsonb_build_array(to_jsonb(v_stop)),'arrivals','[]'::jsonb,'metrics',jsonb_build_object('legs','[]'::jsonb,'violations','[]'::jsonb),'traffic_aware',true);
+  v_blocked := false;
+  BEGIN
+    PERFORM public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,v_route_doc);
+  EXCEPTION WHEN OTHERS THEN v_blocked := position('parada' in lower(SQLERRM))>0;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'TEST_FAILED: planejamento aceitou parada de rascunho incompleta'; END IF;
+
+  UPDATE public.global_manifesto_paradas SET destinatario='Destinatário de teste',endereco='Rua de teste, 10',cidade='Guarulhos',uf='SP',minutos_atendimento=10,dados_confirmados=true WHERE id=v_stop;
+  UPDATE public.global_manifesto_entregas SET destinatario='Destinatário de teste',endereco='Rua de teste, 10',cidade='Guarulhos',uf='SP' WHERE id=v_invoice;
+  v_blocked := false;
+  BEGIN
+    PERFORM public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,v_route_doc);
+  EXCEPTION WHEN OTHERS THEN v_blocked := position('nota fiscal' in lower(SQLERRM))>0;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'TEST_FAILED: planejamento aceitou NF sem número'; END IF;
+
+  INSERT INTO public.global_manifesto_rotas (id,manifesto_id,versao,status,sequencia,chegadas,metricas,fonte,trafego_considerado,calculada_por)
+  VALUES (v_route,v_manifest,1,'active',jsonb_build_array(to_jsonb(v_stop)),'[]'::jsonb,'{}'::jsonb,'google_routes_api',true,'10000000-0000-4000-8000-000000000001');
+  UPDATE public.global_manifestos SET status='planned',versao_rota=1 WHERE id=v_manifest;
+  v_blocked := false;
+  BEGIN
+    PERFORM public.global_manifesto_liberar('10000000-0000-4000-8000-000000000001',v_manifest,v_route);
+  EXCEPTION WHEN OTHERS THEN v_blocked := position('nota fiscal' in lower(SQLERRM))>0;
+  END;
+  IF NOT v_blocked OR (SELECT status FROM public.global_manifestos WHERE id=v_manifest) <> 'planned' THEN
+    RAISE EXCEPTION 'TEST_FAILED: liberação não recusou NF incompleta ou alterou o estado do rascunho';
+  END IF;
+  RAISE NOTICE 'PASS: rascunho incompleto persistido; planejamento e liberação recusam parada/NF pendentes';
+END $$;
+SELECT 'PASS: rascunho parcial com guardas de planejamento e liberação' AS result;
