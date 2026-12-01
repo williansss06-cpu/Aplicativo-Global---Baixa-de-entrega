@@ -353,3 +353,154 @@ BEGIN
   RAISE NOTICE 'PASS: rascunho incompleto persistido; planejamento e liberação recusam parada/NF pendentes';
 END $$;
 SELECT 'PASS: rascunho parcial com guardas de planejamento e liberação' AS result;
+
+
+-- Rota manual_review: libera somente dados conferidos, preserva restrições obrigatórias,
+-- não persiste ETA/distância e permite recálculo administrativo apenas antes do início.
+DO $$
+DECLARE
+  v_manifest uuid := '20000000-0000-4000-8000-000000000004';
+  v_stop_a uuid := '30000000-0000-4000-8000-000000000005';
+  v_stop_b uuid := '30000000-0000-4000-8000-000000000006';
+  v_invoice_a uuid := '40000000-0000-4000-8000-000000000006';
+  v_invoice_b uuid := '40000000-0000-4000-8000-000000000007';
+  v_hash text := repeat('f',64);
+  v_payload jsonb;
+  v_sequence jsonb;
+  v_route jsonb;
+  v_validated jsonb;
+  v_route_id uuid;
+  v_new_route_id uuid;
+  v_release_count integer;
+  v_status text;
+  v_link_count integer;
+  v_blocked boolean;
+BEGIN
+  v_payload := jsonb_build_object(
+    'id',v_manifest,'manifest_number','TEST-MANUAL-REVIEW','issue_date','2026-12-01',
+    'driver_id','10000000-0000-4000-8000-000000000002','driver_name','Motorista Um',
+    'vehicle_plate','TEST123','vehicle_type','Fiorino','origin_address','Mundial, Estrada Velha Guarulhos-São Miguel, 1971, Guarulhos - SP, Brasil',
+    'departure_at','2026-12-01T07:00:00-03:00',
+    'duty',jsonb_build_object('max_shift_minutes',720,'max_continuous_drive_minutes',0,'break_minutes',0,'safety_buffer_minutes',0),
+    'duty_confirmed',true,'vehicle_confirmed',true,'checklist_confirmed',true,'review_confirmed',true,
+    'original_observations','Agendamento obrigatório da entrega A às 08:00; conferido pelo administrador.',
+    'source_sha256',v_hash,'source_pdf_path','manifestos/'||v_manifest::text||'/'||v_hash||'.pdf',
+    'stops',jsonb_build_array(
+      jsonb_build_object('id',v_stop_a,'recipient','Destinatário A','address','Rua A, 10','city','Guarulhos','state','SP','service_minutes',10,'window_start','2026-12-01T11:00:00Z','confirmed',true,
+        'invoices',jsonb_build_array(jsonb_build_object('id',v_invoice_a,'invoice_number','3001','series','1','recipient','Destinatário A','address','Rua A, 10','city','Guarulhos','state','SP'))),
+      jsonb_build_object('id',v_stop_b,'recipient','Destinatário B','address','Rua B, 20','city','Guarulhos','state','SP','service_minutes',10,'window_start','2026-12-01T12:00:00Z','confirmed',true,
+        'invoices',jsonb_build_array(jsonb_build_object('id',v_invoice_b,'invoice_number','3002','series','1','recipient','Destinatário B','address','Rua B, 20','city','Guarulhos','state','SP')))
+    ),
+    'restrictions',jsonb_build_array(jsonb_build_object('kind','appointment','scope','manifesto','required',true,'association_status','unresolved','original_text','Agendamento obrigatório sem vínculo confirmado'))
+  );
+  PERFORM public.global_manifesto_salvar_rascunho('10000000-0000-4000-8000-000000000001',v_payload);
+  v_sequence := jsonb_build_array(to_jsonb(v_stop_a),to_jsonb(v_stop_b));
+  v_route := jsonb_build_object(
+    'feasible',false,'source','manual_review','validation_status','pending','provisional',true,
+    'sequence',v_sequence,'arrivals','[]'::jsonb,'geometry',NULL,'traffic_aware',false,
+    'metrics',jsonb_build_object('validation_status','pending','provisional',true,'validation_reason','route_provider_unavailable',
+      'distance_meters',NULL,'estimated_completion_at',NULL,'legs','[]'::jsonb,'pauses','[]'::jsonb,
+      'violations','[]'::jsonb,'blockers',jsonb_build_array('Rota ainda não validada; não há horários estimados.'),'geometry',NULL)
+  );
+  v_blocked := false;
+  BEGIN
+    PERFORM public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,v_route);
+  EXCEPTION WHEN OTHERS THEN v_blocked := position('restrição obrigatória' in lower(SQLERRM))>0;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'TEST_FAILED: rota provisória liberou restrição obrigatória não confirmada'; END IF;
+
+  v_payload := jsonb_set(v_payload,'{restrictions}','[]'::jsonb);
+  PERFORM public.global_manifesto_salvar_rascunho('10000000-0000-4000-8000-000000000001',v_payload);
+  v_blocked := false;
+  BEGIN
+    PERFORM public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,
+      jsonb_set(v_route,'{metrics,distance_meters}','123'::jsonb));
+  EXCEPTION WHEN OTHERS THEN v_blocked := position('sem ETA' in SQLERRM)>0;
+  END;
+  IF NOT v_blocked OR (SELECT versao_rota FROM public.global_manifestos WHERE id=v_manifest) <> 0 OR
+     EXISTS (SELECT 1 FROM public.global_manifesto_rotas WHERE manifesto_id=v_manifest) THEN
+    RAISE EXCEPTION 'TEST_FAILED: rota manual persistiu distância ou deixou estado parcial após erro';
+  END IF;
+  v_route_id := public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,v_route);
+  IF (SELECT fonte FROM public.global_manifesto_rotas WHERE id=v_route_id) <> 'manual_review' OR
+     (SELECT chegadas FROM public.global_manifesto_rotas WHERE id=v_route_id) <> '[]'::jsonb OR
+     (SELECT metricas->'distance_meters' FROM public.global_manifesto_rotas WHERE id=v_route_id) <> 'null'::jsonb OR
+     (SELECT metricas->'estimated_completion_at' FROM public.global_manifesto_rotas WHERE id=v_route_id) <> 'null'::jsonb OR
+     (SELECT sequencia FROM public.global_manifesto_rotas WHERE id=v_route_id) <> v_sequence THEN
+    RAISE EXCEPTION 'TEST_FAILED: manual_review não preservou sequência sem ETA/distância';
+  END IF;
+  v_release_count := public.global_manifesto_liberar('10000000-0000-4000-8000-000000000001',v_manifest,v_route_id);
+  SELECT status INTO v_status FROM public.global_manifestos WHERE id=v_manifest;
+  SELECT count(*) INTO v_link_count FROM public.global_manifesto_entregas WHERE manifesto_id=v_manifest AND entrega_id IS NOT NULL;
+  IF v_release_count <> 2 OR v_status <> 'released' OR v_link_count <> 2 THEN
+    RAISE EXCEPTION 'TEST_FAILED: liberação manual_review retornou deliveries=%, status=%, vínculos=%',v_release_count,v_status,v_link_count;
+  END IF;
+  RAISE NOTICE 'PASS: rota manual_review liberada sem ETA, com restrição obrigatória protegida';
+END $$;
+
+BEGIN;
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000002',true);
+DO $$ BEGIN
+  IF (SELECT count(*) FROM public.global_manifestos WHERE id='20000000-0000-4000-8000-000000000004' AND status='released') <> 1 THEN
+    RAISE EXCEPTION 'TEST_FAILED: motorista não vê manifesto liberado com rota provisória';
+  END IF;
+  IF (SELECT count(*) FROM public.global_manifesto_paradas WHERE manifesto_id='20000000-0000-4000-8000-000000000004') <> 2 THEN
+    RAISE EXCEPTION 'TEST_FAILED: motorista não vê endereços das entregas provisórias';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.global_manifesto_rotas WHERE manifesto_id='20000000-0000-4000-8000-000000000004' AND status='active' AND fonte='manual_review' AND chegadas='[]'::jsonb) THEN
+    RAISE EXCEPTION 'TEST_FAILED: motorista não vê estado manual_review sem horários';
+  END IF;
+END $$;
+ROLLBACK;
+
+DO $$
+DECLARE
+  v_manifest uuid := '20000000-0000-4000-8000-000000000004';
+  v_stop_a uuid := '30000000-0000-4000-8000-000000000005';
+  v_stop_b uuid := '30000000-0000-4000-8000-000000000006';
+  v_sequence jsonb := jsonb_build_array(to_jsonb('30000000-0000-4000-8000-000000000005'::uuid),to_jsonb('30000000-0000-4000-8000-000000000006'::uuid));
+  v_route jsonb;
+  v_bad_route jsonb;
+  v_first_route uuid;
+  v_new_route uuid;
+  v_blocked boolean;
+BEGIN
+  SELECT id INTO v_first_route FROM public.global_manifesto_rotas WHERE manifesto_id=v_manifest AND status='active';
+  v_route := jsonb_build_object('feasible',true,'source','google_routes_api','validation_status','validated','sequence',v_sequence,
+    'arrivals',jsonb_build_array(
+      jsonb_build_object('stop_id',v_stop_a,'arrival_at','2026-12-01T11:00:00Z','completion_at','2026-12-01T11:10:00Z'),
+      jsonb_build_object('stop_id',v_stop_b,'arrival_at','2026-12-01T12:00:00Z','completion_at','2026-12-01T12:10:00Z')),
+    'geometry',NULL,'traffic_aware',true,
+    'metrics',jsonb_build_object('validation_status','validated','distance_meters',2500,'estimated_completion_at','2026-12-01T12:10:00Z','legs',jsonb_build_array('{}'::jsonb,'{}'::jsonb),'violations','[]'::jsonb));
+  v_new_route := public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,v_route);
+  IF v_new_route=v_first_route OR (SELECT versao_rota FROM public.global_manifestos WHERE id=v_manifest) <> 2 OR
+     (SELECT status FROM public.global_manifestos WHERE id=v_manifest) <> 'released' OR
+     (SELECT status FROM public.global_manifesto_rotas WHERE id=v_first_route) <> 'superseded' OR
+     (SELECT status FROM public.global_manifesto_rotas WHERE id=v_new_route) <> 'active' THEN
+    RAISE EXCEPTION 'TEST_FAILED: recálculo pré-início não versionou/substituiu a rota ativa mantendo o manifesto liberado';
+  END IF;
+  v_bad_route := jsonb_set(v_route,'{sequence}',jsonb_build_array(to_jsonb(v_stop_a),to_jsonb(v_stop_a)));
+  v_blocked := false;
+  BEGIN
+    PERFORM public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,v_bad_route);
+  EXCEPTION WHEN OTHERS THEN v_blocked := position('exatamente as paradas' in SQLERRM)>0;
+  END;
+  IF NOT v_blocked OR (SELECT id FROM public.global_manifesto_rotas WHERE manifesto_id=v_manifest AND status='active') <> v_new_route OR
+     (SELECT versao_rota FROM public.global_manifestos WHERE id=v_manifest) <> 2 THEN
+    RAISE EXCEPTION 'TEST_FAILED: falha de recálculo substituiu ou alterou a rota ativa';
+  END IF;
+  UPDATE public.global_manifestos SET iniciado_em=now() WHERE id=v_manifest;
+  v_blocked := false;
+  BEGIN
+    PERFORM public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,v_route);
+  EXCEPTION WHEN OTHERS THEN v_blocked := position('antes do início' in SQLERRM)>0;
+  END;
+  IF NOT v_blocked OR (SELECT id FROM public.global_manifesto_rotas WHERE manifesto_id=v_manifest AND status='active') <> v_new_route THEN
+    RAISE EXCEPTION 'TEST_FAILED: recálculo após início foi aceito ou alterou a rota';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.global_manifesto_rota_auditoria WHERE manifesto_id=v_manifest AND evento='route_planned' AND detalhes->>'recalculation'='true') THEN
+    RAISE EXCEPTION 'TEST_FAILED: recálculo não foi auditado';
+  END IF;
+  RAISE NOTICE 'PASS: recálculo, versionamento, preservação em falha e bloqueio após início';
+END $$;

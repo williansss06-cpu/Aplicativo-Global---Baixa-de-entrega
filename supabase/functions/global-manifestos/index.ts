@@ -137,15 +137,22 @@ function routeStops(detailData: any) {
 }
 
 function normalizeStops(detailData: any) {
-  return (detailData.stops || []).map((s: any) => ({
-    id: s.id,
-    address: [s.endereco, s.cidade, s.uf, "Brasil"].filter(Boolean).join(", "),
-    service_minutes: s.minutos_atendimento,
-    window_start: s.janela_inicio,
-    window_end: s.janela_fim,
-    deadline_at: s.prazo_ate,
-    rest_allowed: s.parada_descanso_permitida,
-  }));
+  return (detailData.stops || []).map((s: any) => {
+    const latitude = Number(s.latitude), longitude = Number(s.longitude);
+    const location = s.latitude !== null && s.latitude !== undefined && s.longitude !== null && s.longitude !== undefined &&
+      Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 && Number.isFinite(longitude) && longitude >= -180 && longitude <= 180
+      ? { latitude, longitude } : null;
+    return {
+      id: s.id,
+      address: [s.endereco, s.cidade, s.uf, "Brasil"].filter(Boolean).join(", "),
+      ...(location ? { location } : {}),
+      service_minutes: s.minutos_atendimento,
+      window_start: s.janela_inicio,
+      window_end: s.janela_fim,
+      deadline_at: s.prazo_ate,
+      rest_allowed: s.parada_descanso_permitida,
+    };
+  });
 }
 
 function restrictionsResolved(detailData: any) {
@@ -155,15 +162,18 @@ function restrictionsResolved(detailData: any) {
   ));
 }
 
-function routeDocument(result: any, trafficAware = true) {
+function routeDocument(result: any, trafficAware = true, matrixDiagnostics: any = null) {
+  const validationStatus = result.feasible === true ? "validated" : "not_feasible";
   return {
     feasible: result.feasible === true,
     source: "google_routes_api",
+    validation_status: validationStatus,
     sequence: result.sequence || [],
     arrivals: result.arrivals || [],
     geometry: result.geometry || null,
     traffic_aware: trafficAware,
     metrics: {
+      validation_status: validationStatus,
       distance_meters: result.distance_meters ?? null,
       estimated_completion_at: result.estimated_completion_at ?? null,
       legs: result.legs || [],
@@ -174,13 +184,61 @@ function routeDocument(result: any, trafficAware = true) {
       geometry: result.geometry || null,
       exhaustive: result.exhaustive ?? null,
       optimality_guaranteed: result.optimality_guaranteed ?? null,
+      matrix_diagnostics: matrixDiagnostics,
     },
+  };
+}
+
+function provisionalRouteDocument(detailData: any, diagnostics: any) {
+  const sequence = CORE.provisionalSequence(normalizeStops(detailData));
+  const warning = "Rota ainda não validada. A sequência provisória prioriza agendamentos e prazos cadastrados; não há horários estimados.";
+  return {
+    feasible: false,
+    source: "manual_review",
+    validation_status: "pending",
+    provisional: true,
+    sequence,
+    arrivals: [],
+    geometry: null,
+    traffic_aware: false,
+    metrics: {
+      validation_status: "pending",
+      provisional: true,
+      validation_reason: "route_provider_unavailable",
+      distance_meters: null,
+      estimated_completion_at: null,
+      legs: [],
+      pauses: [],
+      violations: [],
+      blockers: [warning],
+      map_warning: warning,
+      geometry: null,
+      matrix_diagnostics: diagnostics || null,
+    },
+  };
+}
+
+function storedRouteDocument(route: any) {
+  const metrics = route?.metricas || {};
+  const source = route?.fonte || "manual_review";
+  const validationStatus = metrics.validation_status || (source === "manual_review" ? "pending" : "validated");
+  return {
+    feasible: source === "google_routes_api" && validationStatus === "validated",
+    source,
+    validation_status: validationStatus,
+    provisional: validationStatus === "pending",
+    sequence: route?.sequencia || [],
+    arrivals: route?.chegadas || [],
+    geometry: metrics.geometry || null,
+    traffic_aware: route?.trafego_considerado === true,
+    metrics,
   };
 }
 
 async function matrixFor(points: any[], departureAt: string) {
   const apiKey = Deno.env.get("GLOBAL_GOOGLE_MAPS_SERVER_KEY");
-  if (!apiKey) throw Object.assign(new Error("Integração Google Routes não configurada no servidor"), { status: 503 });
+  const unavailable = (diagnostics: any) => Object.assign(new Error("Serviço de roteirização indisponível"), { status: 502, routeProviderFailure: true, routeDiagnostics: diagnostics });
+  if (!apiKey) throw unavailable({ phase: "matrix", reason: "server_key_not_configured", http_status: null });
   const n = points.length;
   if (n < 2 || n > 25 || n * n > 625) throw Object.assign(new Error("A rota excede o limite operacional de 24 paradas"), { status: 400 });
   const waypoint = (point: any) => point.location
@@ -195,24 +253,37 @@ async function matrixFor(points: any[], departureAt: string) {
     languageCode: "pt-BR",
     units: "METRIC",
   };
-  const resp = await fetch("https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Goog-Api-Key": apiKey, "X-Goog-FieldMask": "originIndex,destinationIndex,status,condition,distanceMeters,duration,staticDuration" },
-    body: JSON.stringify(requestBody),
-    signal: AbortSignal.timeout(25_000),
-  });
-  if (!resp.ok) throw Object.assign(new Error("Google Routes não conseguiu calcular a matriz"), { status: 502 });
-  const elements = await resp.json().catch(() => null);
-  if (!Array.isArray(elements)) throw Object.assign(new Error("Resposta inválida do Google Routes"), { status: 502 });
-  const matrix = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => i === j ? { distance_meters: 0, duration_seconds: 0, static_duration_seconds: 0 } : null));
-  for (const item of elements) {
-    const i = Number(item.originIndex), j = Number(item.destinationIndex);
-    if (!Number.isInteger(i) || !Number.isInteger(j) || i < 0 || j < 0 || i >= n || j >= n || i === j) continue;
-    if (item.status?.code === 0 && item.condition === "ROUTE_EXISTS" && item.distanceMeters != null && item.duration) {
-      matrix[i][j] = { distance_meters: Number(item.distanceMeters), duration_seconds: item.duration, static_duration_seconds: item.staticDuration || null };
-    }
+  let resp: Response;
+  try {
+    resp = await fetch("https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Goog-Api-Key": apiKey, "X-Goog-FieldMask": "originIndex,destinationIndex,status,condition,distanceMeters,duration,staticDuration" },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(25_000),
+    });
+  } catch (error: any) {
+    throw unavailable({ phase: "matrix", reason: error?.name === "TimeoutError" || error?.name === "AbortError" ? "timeout" : "network_error", http_status: null });
   }
-  return matrix;
+  if (!resp.ok) {
+    const payload = await resp.json().catch(() => null);
+    const providerStatus = String(payload?.error?.status || "");
+    const providerCode = Number(payload?.error?.code);
+    throw unavailable({
+      phase: "matrix",
+      reason: "http_error",
+      http_status: resp.status,
+      provider_status: /^[A-Z_]{1,64}$/.test(providerStatus) ? providerStatus : "UNKNOWN",
+      provider_code: Number.isInteger(providerCode) ? providerCode : null,
+    });
+  }
+  const elements = await resp.json().catch(() => null);
+  if (!Array.isArray(elements)) throw unavailable({ phase: "matrix", reason: "invalid_response", http_status: resp.status });
+  const parsed = CORE.routeMatrixFromElements(n, elements);
+  const diagnostics = { phase: "matrix", http_status: resp.status, ...parsed.diagnostics };
+  if (diagnostics.unavailable_pairs > 0) {
+    console.warn("[global-manifestos] Google Routes matrix has unavailable elements", JSON.stringify(diagnostics));
+  }
+  return { matrix: parsed.matrix, diagnostics };
 }
 
 async function routeGeometry(origin: any, stops: any[], sequence: string[], departureAt: string) {
@@ -226,8 +297,8 @@ async function routeGeometry(origin: any, stops: any[], sequence: string[], depa
     : { address: point.address };
   const requestBody = {
     origin: waypoint(origin),
-    destination: waypoint({ address: ordered[ordered.length - 1].address }),
-    intermediates: ordered.slice(0, -1).map((stop: any) => waypoint({ address: stop.address })),
+    destination: waypoint({ address: ordered[ordered.length - 1].address, location: ordered[ordered.length - 1].location }),
+    intermediates: ordered.slice(0, -1).map((stop: any) => waypoint({ address: stop.address, location: stop.location })),
     travelMode: "DRIVE",
     routingPreference: "TRAFFIC_AWARE",
     departureTime: departureAt,
@@ -257,7 +328,7 @@ function routePreflight(manifest: any, detailData: any, origin: any, departureAt
   const duty = manifest.jornada || {};
   const stops = detailData.stops || [];
   const invoices = detailData.invoices || [];
-  const isPlanning = ["draft", "planned"].includes(manifest.status);
+  const isPlanning = ["draft", "planned", "released"].includes(manifest.status);
   const validInteger = (value: any, min: number, max = Number.MAX_SAFE_INTEGER) =>
     value !== null && value !== undefined && value !== "" && Number.isInteger(Number(value)) && Number(value) >= min && Number(value) <= max;
 
@@ -286,8 +357,8 @@ async function calculate(db: any, manifest: any, detailData: any, options: any =
   if (preflight.length) return { result: { feasible: false, blocked: true, blockers: preflight, sequence: [], arrivals: [], source: "google_routes_api" }, trafficAware: false };
   if (!depart) return { result: { feasible: false, blocked: true, blockers: ["Horário de partida não confirmado"], sequence: [], arrivals: [] }, trafficAware: false };
   if (stops.length > 24) return { result: { feasible: false, blocked: true, blockers: ["A rota excede 24 paradas"], sequence: [], arrivals: [] }, trafficAware: false };
-  const points = [origin, ...orderedStops.map((s: any) => ({ address: s.address }))];
-  const matrix = await matrixFor(points, depart);
+  const points = [origin, ...orderedStops.map((s: any) => ({ address: s.address, location: s.location }))];
+  const { matrix, diagnostics: matrixDiagnostics } = await matrixFor(points, depart);
   const duty = { ...(manifest.jornada || {}), confirmed_by_admin: manifest.jornada_confirmada === true };
   const base = { origin, stops, matrix, departureAt: depart, duty, restrictionsResolved: restrictionsResolved(detailData) };
   const result = fixed ? CORE.evaluateSequence({ ...base, sequence: fixed }) : CORE.solveRoute(base);
@@ -297,7 +368,7 @@ async function calculate(db: any, manifest: any, detailData: any, options: any =
     catch { result.map_warning = "Não foi possível obter a geometria da rota; as previsões por matriz continuam identificadas como estimativas."; }
   }
   if (geometry) result.geometry = geometry;
-  return { result, trafficAware: true, matrix };
+  return { result, trafficAware: true, matrix, matrixDiagnostics };
 }
 
 function marginRisk(result: any, detailData: any, baseline: any) {
@@ -452,17 +523,43 @@ Deno.serve(async (req: Request) => {
     if (op === "calculate-route" || op === "save-route") {
       if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
       const manifest = await authorizeManifest(db, profile, String(body.id || ""));
-      if (!["draft", "planned"].includes(manifest.status)) throw Object.assign(new Error("Somente rascunhos podem ser roteirizados"), { status: 409 });
+      if (!["draft", "planned", "released"].includes(manifest.status)) throw Object.assign(new Error("Este estado do manifesto não permite recalcular a rota"), { status: 409 });
+      if (manifest.status === "released" && (manifest.iniciado_em || Number(manifest.entregas_concluidas || 0) > 0)) {
+        throw Object.assign(new Error("Após o início do manifesto, a rota deve ser recalculada pela posição atual do motorista"), { status: 409 });
+      }
       const data = await detail(db, manifest, false, true);
-      const { result, trafficAware } = await calculate(db, manifest, data, { sequence: body.sequence });
+      let calculated: any = null, providerFailure: any = null;
+      try { calculated = await calculate(db, manifest, data, { sequence: body.sequence }); }
+      catch (error: any) {
+        if (error?.routeProviderFailure !== true) throw error;
+        providerFailure = error;
+        console.warn("[global-manifestos] Google Routes request failed", JSON.stringify(error.routeDiagnostics || { phase: "matrix", reason: "provider_error" }));
+      }
+      const providerUnavailable = !!providerFailure || (!!calculated && !calculated.result.feasible && Number(calculated.matrixDiagnostics?.unavailable_pairs || 0) > 0);
+      if (providerUnavailable) {
+        const diagnostics = providerFailure?.routeDiagnostics || calculated?.matrixDiagnostics || null;
+        const route = provisionalRouteDocument(data, diagnostics);
+        if (op === "calculate-route") return response(req, { route, blockers: route.metrics.blockers, provider_unavailable: true });
+        const activeRoute = (data.routes || []).find((item: any) => item.status === "active");
+        if (activeRoute) {
+          return response(req, {
+            route: storedRouteDocument(activeRoute), route_id: activeRoute.id, status: manifest.status,
+            provider_unavailable: true, warning: "O serviço de roteirização continua indisponível; a rota ativa e seu histórico foram preservados."
+          });
+        }
+        const { data: routeId, error } = await db.rpc("global_manifesto_planejar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: route });
+        if (error) throw Object.assign(new Error("A sequência provisória não pôde ser salva; revise os dados e restrições do manifesto"), { status: 409 });
+        return response(req, { route, route_id: routeId, status: "planned", provider_unavailable: true });
+      }
+      const { result, trafficAware, matrixDiagnostics } = calculated;
       if (op === "calculate-route" || !result.feasible) {
         const blockers = result.blockers || [];
-        return response(req, { route: routeDocument(result, trafficAware), blockers, ...(result.feasible ? {} : { error: blockers.join(" ") }) }, result.feasible ? 200 : 422);
+        return response(req, { route: routeDocument(result, trafficAware, matrixDiagnostics), blockers, ...(result.feasible ? {} : { error: blockers.join(" ") }) }, result.feasible ? 200 : 422);
       }
-      const route = routeDocument(result, trafficAware);
+      const route = routeDocument(result, trafficAware, matrixDiagnostics);
       const { data: routeId, error } = await db.rpc("global_manifesto_planejar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: route });
       if (error) throw Object.assign(new Error("A rota calculada não pôde ser salva; revise o checklist e as restrições"), { status: 409 });
-      return response(req, { route, route_id: routeId, status: "planned" });
+      return response(req, { route, route_id: routeId, status: manifest.status === "released" ? "released" : "planned" });
     }
 
     if (op === "release") {

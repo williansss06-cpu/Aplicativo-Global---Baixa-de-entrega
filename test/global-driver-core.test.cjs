@@ -261,13 +261,41 @@ test('bloqueia trecho individual maior que a direção contínua máxima mesmo s
   assert.ok(fixed.violations.some((item) => item.kind === 'rest_not_available' && /trecho.*excede sozinho/i.test(item.message)));
 });
 
-test('recusa janelas invertidas e matriz com trecho ausente', () => {
+test('recusa janelas invertidas, mas ignora aresta ausente que não faz parte da rota escolhida', () => {
   const inverted = routeInput();
   inverted.stops[0].window_start = '2027-02-15T09:00';
   assert.equal(core.solveRoute(inverted).blocked, true);
-  const missingEdge = routeInput();
+  const missingEdge = routeInput({ departureAt: '2027-02-15T07:00' });
   missingEdge.matrix[0][1] = null;
-  assert.equal(core.solveRoute(missingEdge).blocked, true);
+  const result = core.solveRoute(missingEdge);
+  assert.equal(result.feasible, true);
+  assert.deepEqual(result.sequence, ['stop-b', 'stop-a']);
+});
+
+test('parseia diagnóstico Google por trecho sem incluir endereços e mantém arestas ausentes explícitas', () => {
+  const parsed = core.routeMatrixFromElements(2, [
+    { originIndex: 0, destinationIndex: 1, status: { code: 0 }, condition: 'ROUTE_EXISTS', distanceMeters: 1250, duration: '120s' },
+    { originIndex: 1, destinationIndex: 0, status: { code: 7 }, condition: 'ROUTE_NOT_FOUND' }
+  ]);
+  assert.equal(parsed.matrix[0][1].distance_meters, 1250);
+  assert.equal(parsed.matrix[1][0], null);
+  assert.equal(parsed.diagnostics.expected_pairs, 2);
+  assert.equal(parsed.diagnostics.unavailable_pairs, 1);
+  assert.equal(parsed.diagnostics.status_counts['0'], 1);
+  assert.equal(parsed.diagnostics.status_counts['7'], 1);
+  assert.deepEqual(parsed.diagnostics.unavailable_samples, [{ origin_index: 1, destination_index: 0 }]);
+  assert.equal(JSON.stringify(parsed.diagnostics).includes('address'), false);
+});
+
+test('ordena provisionalmente primeiro pelos horários registrados, depois por prazo e ordem original, sem criar ETAs', () => {
+  const sequence = core.provisionalSequence([
+    { id: 'free', sequence: 1 },
+    { id: 'late', sequence: 2, window_start: '2027-02-15T10:00' },
+    { id: 'early', sequence: 3, window_start: '2027-02-15T08:00' },
+    { id: 'deadline', sequence: 4, deadline_at: '2027-02-15T09:00' }
+  ]);
+  assert.deepEqual(sequence, ['early', 'deadline', 'late', 'free']);
+  assert.equal(Object.hasOwn(sequence, 'arrivals'), false);
 });
 
 test('reordenação exige exatamente as mesmas paradas e mantém concluídas na posição original', () => {

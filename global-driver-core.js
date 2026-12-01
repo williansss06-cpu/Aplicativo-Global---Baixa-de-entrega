@@ -392,6 +392,60 @@
     return match ? Number(match[1]) : null;
   };
 
+  function routeMatrixFromElements(size, elements) {
+    const n = Number(size);
+    if (!Number.isInteger(n) || n < 2 || n > 25) throw new Error('Dimensão inválida para a matriz de rotas.');
+    const matrix = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => i === j ? { distance_meters: 0, duration_seconds: 0, static_duration_seconds: 0 } : null));
+    const received = new Set(), statusCounts = {}, conditionCounts = {}, failures = [];
+    let invalidIndexCount = 0;
+    for (const item of Array.isArray(elements) ? elements : []) {
+      const i = Number(item?.originIndex), j = Number(item?.destinationIndex);
+      if (!Number.isInteger(i) || !Number.isInteger(j) || i < 0 || j < 0 || i >= n || j >= n || i === j) { invalidIndexCount++; continue; }
+      const key = `${i}:${j}`;
+      received.add(key);
+      const rawCode = item?.status?.code;
+      const code = rawCode !== null && rawCode !== undefined && rawCode !== '' && Number.isInteger(Number(rawCode)) ? Number(rawCode) : null;
+      const condition = String(item?.condition || 'UNKNOWN').replace(/[^A-Z_]/g, '').slice(0, 40) || 'UNKNOWN';
+      const statusKey = code === null ? 'missing' : String(code);
+      statusCounts[statusKey] = (statusCounts[statusKey] || 0) + 1;
+      conditionCounts[condition] = (conditionCounts[condition] || 0) + 1;
+      const distance = Number(item?.distanceMeters);
+      const duration = durationValue(item?.duration);
+      if (code === 0 && condition === 'ROUTE_EXISTS' && item?.distanceMeters !== null && item?.distanceMeters !== undefined && Number.isFinite(distance) && distance >= 0 && duration !== null) {
+        matrix[i][j] = { distance_meters: distance, duration_seconds: item.duration, static_duration_seconds: item.staticDuration || null };
+      } else if (failures.length < 50) {
+        failures.push({ origin_index: i, destination_index: j, status_code: code, condition, has_distance: item?.distanceMeters != null, has_duration: item?.duration != null });
+      }
+    }
+    const missingPairs = [];
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i !== j && !matrix[i][j]) missingPairs.push({ origin_index: i, destination_index: j });
+    return {
+      matrix,
+      diagnostics: {
+        expected_pairs: n * (n - 1), received_pairs: received.size, unavailable_pairs: missingPairs.length,
+        invalid_index_count: invalidIndexCount, status_counts: statusCounts, condition_counts: conditionCounts,
+        unavailable_samples: missingPairs.slice(0, 50), element_failures: failures
+      }
+    };
+  }
+
+  function provisionalSequence(stops) {
+    const entries = (Array.isArray(stops) ? stops : []).map((stop, index) => {
+      const validTime = (value) => {
+        if (!value) return null;
+        const epoch = businessEpoch(value);
+        return Number.isFinite(epoch) ? epoch : null;
+      };
+      const appointment = validTime(stop.window_start) ?? validTime(stop.window_end);
+      const deadline = validTime(stop.deadline_at);
+      const constrainedAt = [appointment, deadline].filter((value) => value !== null).sort((a, b) => a - b)[0] ?? Infinity;
+      const sourceOrder = Number(stop.sequence);
+      return { stop, index, constrainedAt, appointmentRank: appointment === null ? 1 : 0, sourceOrder: Number.isFinite(sourceOrder) ? sourceOrder : index + 1 };
+    });
+    return entries.sort((a, b) => a.constrainedAt - b.constrainedAt || a.appointmentRank - b.appointmentRank || a.sourceOrder - b.sourceOrder || a.index - b.index)
+      .map(({ stop }) => String(stop.id));
+  }
+
   const MAX_SAFETY_BUFFER_MINUTES = 1440;
   function safetyBufferMinutes(duty) {
     if (!Object.prototype.hasOwnProperty.call(duty || {}, 'safety_buffer_minutes')) return 0;
@@ -416,13 +470,6 @@
     if (deliveries.some((stop) => stop.window_start && stop.window_end && businessEpoch(stop.window_start) > businessEpoch(stop.window_end))) blockers.push('Uma janela de recebimento termina antes de começar.');
     const n = deliveries.length + 1;
     if (!Array.isArray(matrix) || matrix.length !== n || matrix.some((row) => !Array.isArray(row) || row.length !== n)) blockers.push('A matriz de tempos/distâncias está incompleta.');
-    if (!blockers.length) {
-      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-        if (i === j) continue;
-        const item = matrix[i][j];
-        if (!item || !Number.isFinite(Number(item.distance_meters)) || durationValue(item.duration_seconds) === null) blockers.push(`Deslocamento indisponível entre os pontos ${i} e ${j}.`);
-      }
-    }
     if (blockers.length) return { feasible: false, blocked: true, blockers: [...new Set(blockers)], sequence: [], arrivals: [], source: 'google_routes_api' };
 
     const depart = businessEpoch(departureAt);
@@ -449,8 +496,11 @@
       });
       for (const { stop, i } of candidates) {
         const nextMatrixIndex = i + 1;
-        const edge = matrix[lastMatrixIndex][nextMatrixIndex];
-        const driveMs = durationValue(edge.duration_seconds) * 1000;
+        const edge = matrix[lastMatrixIndex]?.[nextMatrixIndex];
+        const edgeDuration = edge ? durationValue(edge.duration_seconds) : null;
+        const edgeDistance = edge ? Number(edge.distance_meters) : null;
+        if (!edge || edgeDuration === null || !Number.isFinite(edgeDistance) || edgeDistance < 0) continue;
+        const driveMs = edgeDuration * 1000;
         if (maxContinuous > 0 && driveMs > maxContinuous * 60000) continue;
         let at = state.at, driving = state.drive, pauses = state.pauses.slice();
         if (maxContinuous > 0 && driving + driveMs > maxContinuous * 60000) {
@@ -471,11 +521,11 @@
         used[i] = true;
         visit(nextMatrixIndex, {
           at: completed,
-          distance: state.distance + Number(edge.distance_meters),
+          distance: state.distance + edgeDistance,
           drive: driving + driveMs,
           sequence: state.sequence.concat(i),
           arrivals: state.arrivals.concat({ stop_id: stop.id, arrival_at: new Date(arrived).toISOString(), service_start_at: new Date(serviceStart).toISOString(), completion_at: new Date(completed).toISOString(), wait_minutes: Math.max(0, Math.round((serviceStart - arrived) / 60000)) }),
-          legs: state.legs.concat({ from_index: lastMatrixIndex, to_index: nextMatrixIndex, distance_meters: Number(edge.distance_meters), duration_seconds: driveMs / 1000, safety_buffer_seconds: safetyBufferMs / 1000 }),
+          legs: state.legs.concat({ from_index: lastMatrixIndex, to_index: nextMatrixIndex, distance_meters: edgeDistance, duration_seconds: driveMs / 1000, safety_buffer_seconds: safetyBufferMs / 1000 }),
           pauses
         });
         used[i] = false;
@@ -593,5 +643,5 @@
     return /^[a-f0-9]{64}$/.test(hash) && (entries || []).some((entry) => String(entry.source_sha256 || '').toLowerCase() === hash);
   }
 
-  return Object.freeze({ fold, clean, businessEpoch, parseOperationalNotes, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash });
+  return Object.freeze({ fold, clean, businessEpoch, parseOperationalNotes, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash });
 });
