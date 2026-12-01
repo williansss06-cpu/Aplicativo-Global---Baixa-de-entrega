@@ -206,9 +206,12 @@
       const ref=rule.kind==='appointment'?rule.order_number:rule.kind==='deadline'?rule.excluded_order_number:null;
       const key=ref?`pedido:${String(ref).toLocaleLowerCase()}`:`regra:${index}`;
       let group=groups.find((item)=>item.key===key);
-      if(!group){group={key,reference:ref||'',indices:[],target_index:Number.isInteger(rule.target_index)?rule.target_index:null};groups.push(group);}
+      if(!group){group={key,reference:ref||'',indices:[],target_index:Number.isInteger(rule.target_index)?rule.target_index:null,target_conflict:false};groups.push(group);}
       group.indices.push(index);
-      if(group.target_index===null&&Number.isInteger(rule.target_index))group.target_index=rule.target_index;
+      if(Number.isInteger(rule.target_index)){
+        if(group.target_index===null&&!group.target_conflict)group.target_index=rule.target_index;
+        else if(group.target_index!==rule.target_index){group.target_index=null;group.target_conflict=true;}
+      }
     });
     return groups;
   };
@@ -311,6 +314,7 @@
         if(!rule.original_text&&!f.original_observations)throw new Error('Há uma restrição sem trecho original para conferência.');
         if(['appointment','deadline'].includes(rule.kind)){
           if(!Number.isInteger(rule.target_index)||!state.invoices[rule.target_index])throw new Error(`Selecione a NF comprovada para ${ruleLabel(rule.kind)}${group.reference?` do pedido ${group.reference}`:''}.`);
+          if(group.reference){const requiresCompleteOrderProof=group.indices.some((i)=>state.rules[i].kind==='deadline'&&state.rules[i].scope==='all_except_order');const match=core.findExplicitOrderInvoice(group.reference,state.invoices,requiresCompleteOrderProof);if(!match||match.index!==group.target_index)throw new Error(`O pedido ${group.reference} só pode ser associado à NF com referência explicitamente documentada; para prazo das demais, confira também a referência documental de cada NF e mantenha a revisão pendente enquanto faltar prova.`);}
           const date=rule.date||(rule.at_local||'').slice(0,10),time=rule.time||(rule.at_local||'').slice(11,16);
           if(!date||!time)throw new Error(`${ruleLabel(rule.kind)} exige data e hora válidas.`);
           if(rule.kind==='appointment')rule.at_local=`${date}T${time}`;
@@ -320,7 +324,11 @@
       for(const rule of state.rules){
         if(rule.required===false) continue;
         if(rule.kind==='vehicle_context_review'&&rule.manual_resolution!=='ppe_only') throw new Error('Há uma restrição de veículo/EPI pendente de interpretação segura.');
-        if(rule.kind==='safety_equipment'&&(!(rule.items||[]).length||!rule.original_text&&!f.original_observations)) throw new Error('Os equipamentos de segurança exigem identificação e trecho original confirmados.');
+        if(rule.kind==='safety_equipment'){
+          const restored=core.restoreSafetyEquipmentRule(rule,f.original_observations||'');
+          rule.items=restored.items;rule.original_text=restored.original_text;
+          if(!(rule.items||[]).length||!rule.original_text) throw new Error('Os equipamentos de segurança exigem identificação no texto original salvo.');
+        }
         if(!['appointment','deadline','safety_equipment','vehicle_context_review'].includes(rule.kind)&&!['confirmed','matched_from_document','not_applicable'].includes(rule.association_status)) throw new Error(`A restrição “${ruleLabel(rule.kind)}” precisa de interpretação segura antes de liberar.`);
       }
       for(const rule of state.rules) if(rule.required!==false){
@@ -542,7 +550,7 @@
     state.manifests=state.manifests.map((m)=>m.id===id?{...m,...data.manifest}:m);
     const stops=new Map((data.stops||[]).map((s)=>[s.id,s]));
     state.invoices=(data.invoices||[]).map((i)=>{const s=stops.get(i.parada_id)||{};return {id:i.id,stop_id:i.parada_id,invoice_number:i.numero_nf,series:i.serie,access_key:i.chave_acesso,recipient:i.destinatario,address:i.endereco,city:i.cidade,state:i.uf,volumes:i.volumes,real_weight_kg:i.peso_real_kg,taxed_weight_kg:i.peso_taxado_kg,invoice_value:i.valor_nota,freight_number:(data.manifest.cabecalho_extraido?.freight_numbers||[]).find((x)=>String(x.invoice_number)===String(i.numero_nf))?.freight_number||'',order_number:i.numero_pedido,order_number_source:i.origem_pedido,service_minutes:s.minutos_atendimento,confirmed:s.dados_confirmados,latitude:s.latitude,longitude:s.longitude,window_start:s.janela_inicio,window_end:s.janela_fim,deadline_at:s.prazo_ate,rest_allowed:s.parada_descanso_permitida,delivery_status:i.delivery_status};});
-    state.rules=(data.restrictions||[]).map((r)=>({...r.regra,id:r.id,kind:r.tipo,scope:r.escopo,association_status:r.associacao_status,original_text:r.evidencia_original,required:r.obrigatoria,target_index:state.invoices.findIndex((i)=>i.id===r.manifesto_entrega_id)}));
+    state.rules=(data.restrictions||[]).map((r)=>{const rule={...(r.regra||{}),id:r.id,kind:r.tipo,scope:r.escopo,association_status:r.associacao_status,original_text:r.evidencia_original,required:r.obrigatoria,target_index:state.invoices.findIndex((i)=>i.id===r.manifesto_entrega_id)};return rule.kind==='safety_equipment'?core.restoreSafetyEquipmentRule(rule,r.evidencia_original||data.manifest.observacoes_originais||''):rule;});
     state.form={id:data.manifest.id,status:data.manifest.status,started_at:data.manifest.iniciado_em,manifest_number:data.manifest.numero_manifesto,issue_date:data.manifest.data_emissao||'',driver_id:data.manifest.motorista_id||'',driver_name:data.manifest.motorista_nome||'',vehicle_plate:data.manifest.placa||'',vehicle_type:data.manifest.tipo_veiculo||'',freight_number:data.manifest.numero_frete||'',origin_address:data.manifest.endereco_origem||'',departure_at:isoToLocal(data.manifest.partida_em),max_shift_minutes:data.manifest.jornada?.max_shift_minutes??'',max_continuous_drive_minutes:data.manifest.jornada?.max_continuous_drive_minutes??'',break_minutes:data.manifest.jornada?.break_minutes??'',safety_buffer_minutes:data.manifest.cabecalho_extraido?.operational_settings?.safety_buffer_minutes??settingValue('safety_buffer_minutes'),duty_confirmed:data.manifest.jornada_confirmada,vehicle_confirmed:data.manifest.veiculo_confirmado,checklist_confirmed:data.manifest.checklist_confirmado,review_confirmed:data.manifest.revisao_administrativa,total_volumes:data.manifest.totais?.volumes??'',real_weight_kg:data.manifest.totais?.real_weight_kg??'',taxed_weight_kg:data.manifest.totais?.taxed_weight_kg??'',total_invoice_value:data.manifest.totais?.invoice_value??'',original_observations:data.manifest.observacoes_originais||'',parsed_header:data.manifest.cabecalho_extraido||{},source_sha256:data.manifest.hash_pdf,source_pdf_path:data.manifest.caminho_pdf,pdf_signed_url:data.manifest.pdf_signed_url};
     state.form.safety_buffer_minutes=data.manifest.jornada?.safety_buffer_minutes??data.manifest.cabecalho_extraido?.operational_settings?.safety_buffer_minutes??settingValue('safety_buffer_minutes');
     const activeRoute=(data.routes||[]).find((r)=>r.status==='active');const validationStatus=activeRoute?.metricas?.validation_status||(activeRoute?.fonte==='manual_review'?'pending':'validated');state.route=activeRoute?{feasible:activeRoute.fonte==='google_routes_api'&&validationStatus==='validated',source:activeRoute.fonte,validation_status:validationStatus,provisional:validationStatus==='pending',sequence:activeRoute.sequencia,arrivals:activeRoute.chegadas,geometry:activeRoute.metricas?.geometry,traffic_aware:activeRoute.trafego_considerado,metrics:activeRoute.metricas}:null;state.routeId=activeRoute?.id||null;state.sequence=state.route?.sequence||[];

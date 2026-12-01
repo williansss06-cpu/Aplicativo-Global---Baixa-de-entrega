@@ -156,10 +156,27 @@ function normalizeStops(detailData: any) {
 }
 
 function restrictionsResolved(detailData: any) {
-  return (detailData.restrictions || []).every((r: any) => !r.obrigatoria || (
-    ["confirmed", "matched_from_document", "not_applicable"].includes(r.associacao_status) &&
-    (!["order", "all_except_order"].includes(r.escopo) || !!r.manifesto_entrega_id)
-  ));
+  const invoices = detailData.invoices || [];
+  return (detailData.restrictions || []).every((r: any) => {
+    if (!r.obrigatoria) return true;
+    if (!["confirmed", "matched_from_document", "not_applicable"].includes(r.associacao_status)) return false;
+    if (r.tipo === "safety_equipment") {
+      const restored = CORE.restoreSafetyEquipmentRule(
+        { ...(r.regra || {}), kind: r.tipo, original_text: r.evidencia_original },
+        detailData.manifest?.observacoes_originais || "",
+      );
+      if (!String(restored.original_text || "").trim() || !restored.items.length) return false;
+    }
+    if (["order", "all_except_order"].includes(r.escopo)) {
+      const matches = CORE.findExplicitOrderInvoice(String(r.referencia_pedido || ""), invoices.map((invoice: any) => ({
+        ...invoice,
+        order_number: invoice.numero_pedido,
+        order_number_source: invoice.origem_pedido,
+      })), r.escopo === "all_except_order");
+      if (!matches || String(r.manifesto_entrega_id || "") !== String(matches.invoice.id || "")) return false;
+    }
+    return true;
+  });
 }
 
 function routeDocument(result: any, trafficAware = true, matrixDiagnostics: any = null) {
@@ -566,6 +583,8 @@ Deno.serve(async (req: Request) => {
       if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
       const manifest = await authorizeManifest(db, profile, String(body.id || ""));
       if (!uuid(body.route_id)) throw Object.assign(new Error("Rota atual obrigatória"), { status: 400 });
+      const detailData = await detail(db, manifest, false, true);
+      if (!restrictionsResolved(detailData)) throw Object.assign(new Error("Há restrições obrigatórias sem vínculo documental comprovado; mantenha a revisão administrativa pendente"), { status: 409 });
       const { data, error } = await db.rpc("global_manifesto_liberar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: body.route_id });
       if (error) throw Object.assign(new Error("Liberação recusada; revise restrições, duplicidades e checklist"), { status: 409 });
       return response(req, { ok: true, released_invoices: data });

@@ -59,6 +59,32 @@ test('observação de referência extrai pedido, agendamento, prazo, veículo e 
   assert.equal(parsed.requires_admin_confirmation, true);
 });
 
+test('recupera itens EPI de regra persistida vazia usando somente a evidência original', () => {
+  const legacyRule = { kind: 'safety_equipment', items: [], roles: ['motorista', 'ajudante'], original_text: sampleObservation };
+  const restored = core.restoreSafetyEquipmentRule(legacyRule);
+  assert.deepEqual(restored.items, ['kit EPI', 'botas', 'luvas', 'EPIs']);
+  assert.equal(restored.original_text, sampleObservation);
+  assert.deepEqual(core.restoreSafetyEquipmentRule({ kind: 'safety_equipment', items: [] }).items, []);
+  assert.equal(core.restoreSafetyEquipmentRule({ kind: 'safety_equipment', items: [] }).original_text, null);
+});
+
+test('pedido só aponta para uma NF quando a referência documental é explícita e inequívoca', () => {
+  const invoices = [
+    { invoice_number: '1304547', order_number: '5208905', order_number_source: 'admin_confirmed' },
+    { invoice_number: '237579', order_number: null, order_number_source: 'unknown' }
+  ];
+  assert.equal(core.findExplicitOrderInvoice('5208905', invoices), null);
+  invoices[0].order_number_source = 'document_explicit';
+  assert.deepEqual(core.findExplicitOrderInvoice('5208905', invoices), { invoice: invoices[0], index: 0 });
+  assert.equal(core.findExplicitOrderInvoice('5208905', invoices, true), null);
+  invoices[1].order_number = '5208906';
+  invoices[1].order_number_source = 'document_explicit';
+  assert.deepEqual(core.findExplicitOrderInvoice('5208905', invoices, true), { invoice: invoices[0], index: 0 });
+  invoices.push({ invoice_number: 'another', order_number: '5208905', order_number_source: 'document_explicit' });
+  assert.equal(core.findExplicitOrderInvoice('5208905', invoices), null);
+  assert.equal(core.findExplicitOrderInvoice('5208905', invoices, true), null);
+});
+
 test('não associa o pedido 9000001 a uma NF sem prova explícita por documento', () => {
   const parsed = core.parseOperationalNotes(sampleObservation);
   const rules = core.matchOrderRestrictions(parsed, [

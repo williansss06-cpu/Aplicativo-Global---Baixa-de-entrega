@@ -110,6 +110,26 @@
     };
   }
 
+  function restoreSafetyEquipmentRule(rule, evidence = '') {
+    const original = String(rule?.original_text || evidence || '');
+    const existing = Array.isArray(rule?.items) ? rule.items.map(clean).filter(Boolean) : [];
+    const extracted = existing.length
+      ? existing
+      : original
+        ? (parseOperationalNotes(original).rules.find((item) => item.kind === 'safety_equipment')?.items || [])
+        : [];
+    return { ...rule, original_text: rule?.original_text || (original || null), items: [...new Set(extracted)] };
+  }
+
+  function findExplicitOrderInvoice(reference, invoices, requireAllExplicit = false) {
+    const orderNumber = clean(reference);
+    const entries = invoices || [];
+    if (!orderNumber || requireAllExplicit && entries.some((invoice) => invoice?.order_number_source !== 'document_explicit' || !clean(invoice.order_number))) return null;
+    const matches = entries.map((invoice, index) => ({ invoice, index }))
+      .filter(({ invoice }) => invoice?.order_number_source === 'document_explicit' && clean(invoice.order_number) === orderNumber);
+    return matches.length === 1 ? matches[0] : null;
+  }
+
   function groupPdfTextItems(items, tolerance = 2.5) {
     const rows = [];
     for (const item of (items || [])) {
@@ -643,5 +663,5 @@
     return /^[a-f0-9]{64}$/.test(hash) && (entries || []).some((entry) => String(entry.source_sha256 || '').toLowerCase() === hash);
   }
 
-  return Object.freeze({ fold, clean, businessEpoch, parseOperationalNotes, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash });
+  return Object.freeze({ fold, clean, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash });
 });
