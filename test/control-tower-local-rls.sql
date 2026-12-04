@@ -11,7 +11,7 @@ GRANT SELECT ON public.global_manifestos TO authenticated;
 CREATE POLICY local_manifest_select ON public.global_manifestos FOR SELECT TO authenticated
   USING (motorista_id=auth.uid() OR public.global_manifesto_admin_ativo());
 \ir ../supabase/migrations/202611300002_global_driver_operational_settings.sql
-\ir ../supabase/migrations/20261204015200_global_driver_control_tower_messages.sql
+\ir ../supabase/migrations/20261204015327_global_driver_control_tower_messages.sql
 
 INSERT INTO auth.users(id,email) VALUES
  ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','driver-a@test.invalid'),

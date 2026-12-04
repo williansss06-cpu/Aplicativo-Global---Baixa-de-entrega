@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const edge = fs.readFileSync(path.join(root, 'supabase/functions/global-manifestos/index.ts'), 'utf8');
-const migration = fs.readFileSync(path.join(root, 'supabase/migrations/20261204015200_global_driver_control_tower_messages.sql'), 'utf8');
+const migration = fs.readFileSync(path.join(root, 'supabase/migrations/20261204015327_global_driver_control_tower_messages.sql'), 'utf8');
 const ui = fs.readFileSync(path.join(root, 'global-driver-manifests.js'), 'utf8');
 
 test('mensagens são vinculadas ao manifesto e a cada identidade autenticada', () => {
