@@ -1,0 +1,49 @@
+name: Global Driver iOS simulator build (unsigned)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator:
+    name: Compile iOS app for Simulator (unsigned)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install Capacitor dependencies
+        run: npm ci --prefix mobile
+
+      - name: Synchronize iOS project and plugins
+        run: npm run cap:sync --prefix mobile
+
+      - name: Resolve Swift packages
+        run: xcodebuild -resolvePackageDependencies -project mobile/ios/App/App.xcodeproj -scheme App
+
+      - name: Build unsigned simulator app
+        run: >-
+          xcodebuild
+          -project mobile/ios/App/App.xcodeproj
+          -scheme App
+          -sdk iphonesimulator
+          -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO
+          build
+
+      - name: Explain signing boundary
+        if: success()
+        run: |
+          echo '### iOS simulator compilation' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Unsigned simulator build only; it cannot be installed on a physical iPhone or uploaded to TestFlight.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Device/TestFlight distribution requires Apple signing assets and App Store Connect configuration; none are requested or embedded here.' >> "$GITHUB_STEP_SUMMARY"

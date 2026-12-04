@@ -7,6 +7,8 @@ const MAX_PDF_BYTES = 20 * 1024 * 1024;
 const PROJECT_URL = Deno.env.get("SUPABASE_URL") || "https://gdlgceoliupjinkgunxe.supabase.co";
 const ALLOWED_ORIGINS = new Set([
   "https://williansss06-cpu.github.io",
+  "capacitor://localhost",
+  "https://localhost",
   "http://localhost:5500",
   "http://127.0.0.1:5500",
 ]);
@@ -556,6 +558,173 @@ Deno.serve(async (req: Request) => {
     }
     const body = await jsonBody(req);
     const op = String(body.action || "");
+
+    if (op === "open-location-session") {
+      if (profile.perfil !== "motorista") throw Object.assign(new Error("Somente o motorista autenticado pode iniciar rastreamento operacional"), { status: 403 });
+      const deviceId = String(body.device_id || "");
+      const disclosureVersion = String(body.disclosure_version || "");
+      const manifestIds = [...new Set(Array.isArray(body.manifest_ids) ? body.manifest_ids.map(String) : [])];
+      if (!uuid(deviceId) || manifestIds.length < 1 || manifestIds.length > 20 || manifestIds.some((id) => !uuid(id)) || !/^[\w.-]{1,80}$/.test(disclosureVersion)) {
+        throw Object.assign(new Error("Dispositivo, ciência ou manifestos inválidos"), { status: 400 });
+      }
+      const { data: manifests, error: manifestsError } = await db.from("global_manifestos")
+        .select("id,motorista_id,status").in("id", manifestIds);
+      if (manifestsError) throw Object.assign(new Error("Não foi possível validar os manifestos operacionais"), { status: 500 });
+      if ((manifests || []).length !== manifestIds.length || (manifests || []).some((m: any) => m.motorista_id !== user.id || !["released", "in_progress"].includes(m.status))) {
+        throw Object.assign(new Error("Rastreamento autorizado somente para manifestos ativos atribuídos a este motorista"), { status: 403 });
+      }
+      const { data: existing, error: existingError } = await db.from("global_driver_location_sessions")
+        .select("id,user_id").eq("device_id", deviceId).is("ended_at", null).maybeSingle();
+      if (existingError) throw Object.assign(new Error("Não foi possível verificar a sessão GPS existente"), { status: 500 });
+      if (existing) throw Object.assign(new Error(existing.user_id === user.id
+        ? "Já existe uma sessão GPS aberta neste aparelho; retome a sessão nativa existente"
+        : "Este aparelho ainda possui uma operação GPS aberta para outro motorista; conclua ou regularize essa operação antes de trocar de conta"), { status: 409 });
+      const bytes = new Uint8Array(32);
+      crypto.getRandomValues(bytes);
+      const trackingToken = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
+      const tokenHash = hashHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(trackingToken)));
+      const consentedAt = new Date().toISOString();
+      const { data: created, error } = await db.from("global_driver_location_sessions").insert({
+        user_id: user.id, device_id: deviceId, tracking_token_hash: tokenHash,
+        manifest_ids: manifestIds, disclosure_version: disclosureVersion, consented_at: consentedAt,
+      }).select("id,started_at").single();
+      if (error || !created) throw Object.assign(new Error("Não foi possível abrir a sessão GPS"), { status: 409 });
+      return response(req, { ok: true, session_id: created.id, tracking_token: trackingToken, started_at: created.started_at });
+    }
+
+    if (op === "update-location-session") {
+      if (profile.perfil !== "motorista" || !uuid(body.session_id) || !uuid(body.device_id)) throw Object.assign(new Error("Sessão GPS inválida"), { status: 400 });
+      const manifestIds = [...new Set(Array.isArray(body.manifest_ids) ? body.manifest_ids.map(String) : [])];
+      if (manifestIds.length < 1 || manifestIds.length > 20 || manifestIds.some((id) => !uuid(id))) throw Object.assign(new Error("Lista de manifestos inválida"), { status: 400 });
+      const { data: manifests, error: manifestsError } = await db.from("global_manifestos")
+        .select("id,motorista_id,status").in("id", manifestIds);
+      if (manifestsError || (manifests || []).length !== manifestIds.length || (manifests || []).some((m: any) => m.motorista_id !== user.id || !["released", "in_progress"].includes(m.status))) {
+        throw Object.assign(new Error("Um ou mais manifestos não estão ativos ou atribuídos a este motorista"), { status: 403 });
+      }
+      const { data, error } = await db.from("global_driver_location_sessions")
+        .update({ manifest_ids: manifestIds }).eq("id", body.session_id).eq("user_id", user.id)
+        .eq("device_id", body.device_id).is("ended_at", null).select("id").maybeSingle();
+      if (error || !data) throw Object.assign(new Error("Sessão GPS inexistente ou já encerrada"), { status: 404 });
+      return response(req, { ok: true, session_id: data.id, manifest_ids: manifestIds });
+    }
+
+    if (op === "resume-location-session") {
+      if (profile.perfil !== "motorista" || !uuid(body.session_id) || !uuid(body.device_id)) throw Object.assign(new Error("Sessão GPS inválida"), { status: 400 });
+      const manifestIds = [...new Set(Array.isArray(body.manifest_ids) ? body.manifest_ids.map(String) : [])];
+      if (manifestIds.length < 1 || manifestIds.length > 20 || manifestIds.some((id) => !uuid(id))) throw Object.assign(new Error("Lista de manifestos inválida"), { status: 400 });
+      const { data: session, error: sessionError } = await db.from("global_driver_location_sessions")
+        .select("id,ended_at").eq("id", body.session_id).eq("user_id", user.id)
+        .eq("device_id", body.device_id).maybeSingle();
+      if (sessionError || !session) throw Object.assign(new Error("Sessão GPS inexistente ou fora do escopo do motorista"), { status: 404 });
+      if (session.ended_at) return response(req, { ok: true, resumed: false, ended: true });
+      const { data: manifests, error: manifestsError } = await db.from("global_manifestos")
+        .select("id,motorista_id,status").in("id", manifestIds);
+      if (manifestsError || (manifests || []).length !== manifestIds.length || (manifests || []).some((m: any) => m.motorista_id !== user.id || !["released", "in_progress"].includes(m.status))) {
+        throw Object.assign(new Error("Um ou mais manifestos não estão ativos ou atribuídos a este motorista"), { status: 403 });
+      }
+      const bytes = new Uint8Array(32);
+      crypto.getRandomValues(bytes);
+      const trackingToken = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
+      const tokenHash = hashHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(trackingToken)));
+      const { error } = await db.from("global_driver_location_sessions").update({
+        tracking_token_hash: tokenHash, manifest_ids: manifestIds,
+      }).eq("id", session.id).eq("user_id", user.id).eq("device_id", body.device_id).is("ended_at", null);
+      if (error) throw Object.assign(new Error("Não foi possível retomar a sessão GPS"), { status: 409 });
+      return response(req, { ok: true, resumed: true, session_id: session.id, tracking_token: trackingToken, manifest_ids: manifestIds });
+    }
+
+    if (op === "close-location-session") {
+      if (profile.perfil !== "motorista" || !uuid(body.session_id) || !uuid(body.device_id)) throw Object.assign(new Error("Sessão GPS inválida"), { status: 400 });
+      const { data: session, error: sessionError } = await db.from("global_driver_location_sessions")
+        .select("id,user_id,device_id,manifest_ids,ended_at").eq("id", body.session_id)
+        .eq("user_id", user.id).eq("device_id", body.device_id).maybeSingle();
+      if (sessionError || !session) throw Object.assign(new Error("Sessão GPS inexistente ou fora do escopo do motorista"), { status: 404 });
+      if (session.ended_at) return response(req, { ok: true, closed: true, already_ended: true, stop_tracking: true });
+
+      const { data: currentlyActive, error: activeError } = await db.from("global_manifestos")
+        .select("id").eq("motorista_id", user.id).in("status", ["released", "in_progress"]).limit(21);
+      if (activeError) throw Object.assign(new Error("Não foi possível confirmar a conclusão integral da operação"), { status: 503 });
+      if ((currentlyActive || []).length) {
+        return response(req, { ok: true, closed: false, active_manifest_ids: (currentlyActive || []).map((item: any) => item.id) });
+      }
+
+      const ids = Array.isArray(session.manifest_ids) ? session.manifest_ids : [];
+      const { data: manifestRows, error: manifestError } = ids.length
+        ? await db.from("global_manifestos").select("id,status").in("id", ids)
+        : { data: [], error: null };
+      if (manifestError) throw Object.assign(new Error("Não foi possível conferir o encerramento dos manifestos"), { status: 503 });
+      const reason = (manifestRows || []).length && (manifestRows || []).every((item: any) => item.status === "completed")
+        ? "all_manifests_completed"
+        : (manifestRows || []).some((item: any) => item.status === "cancelled") ? "manifest_cancelled" : "revoked";
+      const { data: closed, error: closeError } = await db.from("global_driver_location_sessions")
+        .update({ ended_at: new Date().toISOString(), end_reason: reason }).eq("id", session.id)
+        .eq("user_id", user.id).eq("device_id", body.device_id).is("ended_at", null).select("id").maybeSingle();
+      if (closeError) throw Object.assign(new Error("A sessão GPS não pôde ser encerrada"), { status: 503 });
+      return response(req, { ok: true, closed: !!closed, stop_tracking: !!closed, end_reason: reason });
+    }
+
+    if (op === "register-push-token") {
+      if (!uuid(body.device_id) || !["admin", "motorista"].includes(profile.perfil)) throw Object.assign(new Error("Dispositivo não autorizado"), { status: 400 });
+      const platform = String(body.platform || "");
+      const token = String(body.token || "").trim();
+      if (!["android", "ios"].includes(platform) || token.length < 20 || token.length > 4096) throw Object.assign(new Error("Plataforma ou token push inválido"), { status: 400 });
+      const tokenHash = hashHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+      const { error } = await db.from("global_driver_push_tokens").upsert({
+        user_id: user.id, device_id: body.device_id, platform, token, token_hash: tokenHash,
+        updated_at: new Date().toISOString(), revoked_at: null,
+      }, { onConflict: "user_id,device_id,token_hash" });
+      if (error) throw Object.assign(new Error("Não foi possível registrar o dispositivo para notificações"), { status: 409 });
+      return response(req, { ok: true, registered: true });
+    }
+
+    if (op === "unregister-push-token") {
+      if (!uuid(body.device_id)) throw Object.assign(new Error("Dispositivo inválido"), { status: 400 });
+      const token = String(body.token || "").trim();
+      if (token && token.length > 4096) throw Object.assign(new Error("Token push inválido"), { status: 400 });
+      let query = db.from("global_driver_push_tokens").update({ revoked_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+        .eq("user_id", user.id).eq("device_id", body.device_id).is("revoked_at", null);
+      if (token) {
+        const tokenHash = hashHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+        query = query.eq("token_hash", tokenHash);
+      }
+      const { error } = await query;
+      if (error) throw Object.assign(new Error("Não foi possível revogar o token push"), { status: 409 });
+      return response(req, { ok: true, revoked: true });
+    }
+
+    if (op === "list-location-latest") {
+      if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
+      if (body.user_id !== undefined && body.user_id !== null && !uuid(body.user_id)) throw Object.assign(new Error("Identificador de motorista inválido"), { status: 400 });
+      let query = db.from("global_driver_location_latest")
+        .select("user_id,session_id,device_id,manifest_ids,sample_id,latitude,longitude,accuracy_m,speed_mps,heading_deg,captured_at,received_at,updated_at");
+      if (body.user_id) query = query.eq("user_id", body.user_id);
+      const { data, error } = await query.order("received_at", { ascending: false }).limit(body.user_id ? 1 : 500);
+      if (error) throw Object.assign(new Error("Não foi possível carregar as últimas posições nativas"), { status: 500 });
+      return response(req, { locations: data || [], refreshed_at: new Date().toISOString() });
+    }
+
+    if (op === "list-location-history") {
+      if (profile.perfil !== "admin" || !uuid(body.user_id)) throw Object.assign(new Error("Acesso administrativo e motorista válidos são necessários"), { status: 403 });
+      const limit = Math.min(1000, Math.max(1, Number.isInteger(Number(body.limit)) ? Number(body.limit) : 500));
+      const before = body.before ? Date.parse(String(body.before)) : Date.now() + 60_000;
+      if (!Number.isFinite(before)) throw Object.assign(new Error("Cursor de histórico inválido"), { status: 400 });
+      const { data, error } = await db.from("global_driver_location_samples")
+        .select("sample_id,session_id,user_id,device_id,manifest_ids,latitude,longitude,accuracy_m,speed_mps,heading_deg,captured_at,received_at")
+        .eq("user_id", body.user_id).lt("captured_at", new Date(before).toISOString())
+        .order("captured_at", { ascending: false }).order("id", { ascending: false }).limit(limit);
+      if (error) throw Object.assign(new Error("Não foi possível carregar o histórico de deslocamento"), { status: 500 });
+      return response(req, { samples: data || [], has_more: (data || []).length === limit, next_before: data?.at(-1)?.captured_at || null });
+    }
+
+    if (op === "list-driver-logout-audit") {
+      if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
+      const limit = Math.min(500, Math.max(1, Number.isInteger(Number(body.limit)) ? Number(body.limit) : 250));
+      const { data, error } = await db.from("global_driver_logout_audit")
+        .select("id,event_id,session_id,user_id,device_id,manifest_ids,logged_out_at,received_at")
+        .order("received_at", { ascending: false }).limit(limit);
+      if (error) throw Object.assign(new Error("Não foi possível carregar os eventos de logout"), { status: 500 });
+      return response(req, { events: data || [] });
+    }
 
     if (op === "list-unread-messages") {
       const isAdmin = profile.perfil === "admin";

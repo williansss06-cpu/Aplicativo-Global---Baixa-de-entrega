@@ -1,0 +1,29 @@
+{
+  "name": "global-driver-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Aplicativo nativo Global Driver, reutilizando a interface web existente via Capacitor.",
+  "scripts": {
+    "sync:web": "node scripts/sync-web.cjs",
+    "cap:sync": "npm run sync:web && cap sync",
+    "android:add": "npm run sync:web && cap add android",
+    "ios:add": "npm run sync:web && cap add ios",
+    "android:open": "cap open android",
+    "ios:open": "cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.3",
+    "@capacitor/app": "8.1.2",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/ios": "8.6.3",
+    "@capacitor/push-notifications": "8.1.3",
+    "@global-driver/background-location": "file:plugins/global-driver-background"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.3",
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "tar": "8.0.2"
+  }
+}

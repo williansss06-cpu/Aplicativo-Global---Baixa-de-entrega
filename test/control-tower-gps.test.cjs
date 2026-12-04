@@ -36,7 +36,7 @@ function monitorHarness() {
     getElementById(id) { return id === 'gdMonitorMap' ? mapNode : null; }
   };
   const window = { GlobalDriverCore: {}, GlobalDriverLegacy: {}, L: leaflet };
-  const injection = `window.__monitorTest = { state, parseMonitorCoordinate, monitorGeoPoint, monitorTimestampLabel, monitorElapsedLabel, gpsSignalInfo, getMonitorGps, monitorTarget, monitorRiskLabel, renderMonitorMap };`;
+  const injection = `window.__monitorTest = { state, parseMonitorCoordinate, monitorGeoPoint, monitorTimestampLabel, monitorElapsedLabel, gpsSignalInfo, getNativeMonitorGps, getMonitorGps, monitorHistoryRows, monitorSpeedLabel, monitorHeadingLabel, monitorStoppedSeconds, monitorStoppedLabel, buildMonitorTimeline, monitorTarget, monitorRiskLabel, renderMonitorMap };`;
   const close = '\n})();';
   const closeAt = uiSource.lastIndexOf(close);
   assert.notEqual(closeAt, -1, 'o módulo deve manter o fechamento da IIFE reconhecível');
@@ -80,6 +80,55 @@ test('última coordenada válida permanece no cache se a leitura seguinte for nu
   assert.equal(retained.latitude, -23.55);
   assert.equal(retained.longitude, -46.63);
   assert.equal(retained.atualizado_em, '2026-12-04T02:49:00.000Z');
+});
+
+test('posição nativa mais recente é associada somente ao motorista e manifesto correspondentes', () => {
+  const { api } = monitorHarness();
+  const detail = { manifest: { id: 'manifest-1', motorista_id: 'driver-1', status: 'in_progress' }, invoices: [{ entrega_id: 'delivery-1' }], stops: [], routes: [] };
+  api.state.monitorGps = [{ entrega_id: 'delivery-1', latitude: -23.5, longitude: -46.5, atualizado_em: '2026-12-04T02:50:00.000Z' }];
+  api.state.monitorNativeLatest = [
+    { user_id: 'driver-1', manifest_ids: ['manifest-1'], latitude: -23.55, longitude: -46.63, captured_at: '2026-12-04T02:51:00.000Z', received_at: '2026-12-04T02:51:03.000Z' },
+    { user_id: 'driver-2', manifest_ids: ['manifest-1'], latitude: -22, longitude: -45, captured_at: '2026-12-04T02:52:00.000Z' },
+    { user_id: 'driver-1', manifest_ids: ['other-manifest'], latitude: -21, longitude: -44, captured_at: '2026-12-04T02:53:00.000Z' }
+  ];
+  const gps = api.getMonitorGps(detail);
+  assert.equal(gps.source, 'native');
+  assert.equal(gps.latitude, -23.55);
+  assert.equal(gps.longitude, -46.63);
+  assert.equal(gps.received_at, '2026-12-04T02:51:03.000Z');
+  assert.equal(api.getNativeMonitorGps({ ...detail, manifest: { ...detail.manifest, id: 'unrelated-manifest' } }), null);
+});
+
+test('histórico nativo rejeita pontos inválidos e estima parada apenas com sequência de amostras', () => {
+  const { api } = monitorHarness();
+  const detail = { manifest: { id: 'manifest-1', motorista_id: 'driver-1' }, invoices: [], stops: [], routes: [] };
+  api.state.monitorNativeLatest = [{ user_id: 'driver-1', manifest_ids: ['manifest-1'], latitude: -23.55, longitude: -46.63, captured_at: '2026-12-04T03:04:00.000Z' }];
+  api.state.monitorNativeHistory = [
+    { user_id: 'driver-1', manifest_ids: ['manifest-1'], latitude: -23.55, longitude: -46.63, speed_mps: 0.2, captured_at: '2026-12-04T03:00:00.000Z' },
+    { user_id: 'driver-1', manifest_ids: ['manifest-1'], latitude: -23.55001, longitude: -46.63001, speed_mps: 0.1, captured_at: '2026-12-04T03:02:00.000Z' },
+    { user_id: 'driver-1', manifest_ids: ['manifest-1'], latitude: 0, longitude: 0, speed_mps: 0, captured_at: '2026-12-04T03:03:00.000Z' },
+    { user_id: 'driver-1', manifest_ids: ['manifest-1'], latitude: -23.55001, longitude: -46.63001, speed_mps: 0.2, captured_at: '2026-12-04T03:04:00.000Z' },
+    { user_id: 'driver-2', manifest_ids: ['manifest-1'], latitude: -23.55, longitude: -46.63, speed_mps: 0.1, captured_at: '2026-12-04T03:04:00.000Z' }
+  ];
+  assert.equal(api.monitorHistoryRows(detail).length, 3);
+  assert.equal(api.monitorStoppedSeconds(detail), 240);
+  assert.equal(api.monitorStoppedLabel(detail), '4 min');
+  assert.equal(api.monitorSpeedLabel({ speed_mps: null }), 'Indisponível');
+  assert.equal(api.monitorHeadingLabel({ heading_deg: null }), 'Indisponível');
+  assert.equal(api.monitorHeadingLabel({ heading_deg: 0 }), 'N (0°)');
+  assert.equal(api.monitorSpeedLabel({ speed_mps: 4 }), '14 km/h');
+});
+
+test('a Torre registra logout auditado na timeline e carrega endpoint nativo para latest/history', () => {
+  const { api } = monitorHarness();
+  const detail = { manifest: { id: 'manifest-1', status: 'in_progress' }, invoices: [], stops: [], routes: [], timeline: [], changes: [] };
+  api.state.monitorLogoutAudit = [{ manifest_ids: ['manifest-1'], logged_out_at: '2026-12-04T03:00:00.000Z', received_at: '2026-12-04T03:00:02.000Z' }];
+  assert.ok(api.buildMonitorTimeline(detail).some(([, label]) => /logout do motorista.*auditoria do servidor/i.test(label)));
+  assert.match(uiSource, /action:'list-location-latest'/);
+  assert.match(uiSource, /action:'list-location-history'/);
+  assert.match(uiSource, /action:'list-driver-logout-audit'/);
+  assert.match(uiSource, /Recebida pela central:/);
+  assert.match(uiSource, /Última atualização da central:/);
 });
 
 test('mapa foca o motorista selecionado em zoom 16 e desenha um ícone de veículo, não um círculo GPS', () => {

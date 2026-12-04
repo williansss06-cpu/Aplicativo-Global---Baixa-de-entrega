@@ -1,0 +1,5 @@
+[functions.global-manifestos]
+verify_jwt = true
+
+[functions.global-driver-location-ingest]
+verify_jwt = false

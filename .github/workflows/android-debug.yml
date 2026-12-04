@@ -1,0 +1,81 @@
+name: Global Driver Android debug APK
+
+on:
+  push:
+    branches:
+      - feature/global-driver-native
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: global-driver-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-debug:
+    name: Test and build debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 36 SDK components
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Install Capacitor dependencies
+        run: npm ci --prefix mobile
+
+      - name: Run repository tests
+        run: node --test test/*.test.cjs
+
+      - name: Synchronize web bundle and native plugins
+        run: npm run cap:sync --prefix mobile
+
+      - name: Ensure no server credentials are bundled
+        shell: bash
+        run: |
+          if grep -RInE 'SUPABASE_SERVICE_ROLE_KEY|SUPABASE_ACCESS_TOKEN|FRETE_PRO_SUPABASE_SECRET_KEY' mobile/www mobile/android/app/src/main/assets/public; then
+            echo 'Server-only credential marker found in the mobile bundle.' >&2
+            exit 1
+          fi
+
+      - name: Build installable debug APK
+        working-directory: mobile/android
+        run: ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: global-driver-android-debug-${{ github.run_number }}
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summarize build
+        if: success()
+        run: |
+          echo '### Android debug build' >> "$GITHUB_STEP_SUMMARY"
+          echo '- APK: `app-debug.apk` (debug signing; sideload only)' >> "$GITHUB_STEP_SUMMARY"
+          echo '- Download the artifact from this workflow run; it expires after 14 days.' >> "$GITHUB_STEP_SUMMARY"
+          echo '- This workflow does not deploy Supabase or publish to Google Play.' >> "$GITHUB_STEP_SUMMARY"

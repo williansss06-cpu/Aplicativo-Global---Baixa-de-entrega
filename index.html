@@ -700,7 +700,7 @@ async function abrirComprovante(id){
 }
 function fecharComprovante(){document.getElementById('proofModal').classList.add('hidden');document.body.classList.remove('sig-open')}
 function esc(v=''){return String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
-window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get motoristas(){return motoristasCache},get entregas(){return entregasCache},get navigationActive(){return navAtiva},get session(){return sb.auth.getSession()},show,carregarEntregas,carregarUsuarios};
+window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get motoristas(){return motoristasCache},get entregas(){return entregasCache},get navigationActive(){return navAtiva},get session(){return sb.auth.getSession()},get supabaseUrl(){return SB_URL},get supabaseAnonKey(){return SB_KEY},show,carregarEntregas,carregarUsuarios};
 (async()=>{let {data}=await sb.auth.getSession();if(data.session)await iniciar(data.session.user)})();
 </script>
 <script src="global-driver-core.js?v=455f59f"></script>
