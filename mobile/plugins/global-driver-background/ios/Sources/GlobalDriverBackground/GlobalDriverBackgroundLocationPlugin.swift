@@ -349,7 +349,7 @@ public class GlobalDriverBackgroundLocationPlugin: CAPPlugin, CAPBridgedPlugin, 
             call.reject("start requires sessionId, trackingToken, apiKey, deviceId, userId, manifestIds, and a valid ingestUrl", "invalid_arguments")
             return
         }
-        if let existing = currentSession, existing.sessionId != sessionId, (store?.pendingCount() ?? 0) > 0 {
+        if let existing = currentSession, existing.sessionId != sessionId, store.pendingCount() > 0 {
             call.reject("Pending samples from the previous session must be acknowledged before starting another session", "pending_samples")
             return
         }
