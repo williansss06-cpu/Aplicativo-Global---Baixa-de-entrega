@@ -1,0 +1,41 @@
+name: Deploy global-manifestos
+
+on:
+  push:
+    branches:
+      - feat/global-driver-control-tower
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: >-
+      contains(github.event.head_commit.message, '[deploy-global-manifestos-v8]') ||
+      contains(github.event.head_commit.message, '[deploy-global-manifestos-corrected]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout selected development branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Install Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Restore stable v8 bundle
+        if: contains(github.event.head_commit.message, '[deploy-global-manifestos-v8]')
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: gdlgceoliupjinkgunxe
+        run: scripts/deploy-global-manifestos.sh rollback-v8
+
+      - name: Deploy corrected bundle
+        if: contains(github.event.head_commit.message, '[deploy-global-manifestos-corrected]')
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: gdlgceoliupjinkgunxe
+        run: scripts/deploy-global-manifestos.sh corrected
