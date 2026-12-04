@@ -59,8 +59,10 @@ test('badges, atalho em tela cheia e painel lateral acessível ficam no CSS/inte
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'global-driver-manifests.css'), 'utf8');
   assert.match(html, /id="gdNavMessages"/);
-  assert.match(html, /global-driver-core\.js\?v=manifest-stop-location-20261204/);
-  assert.match(html, /global-driver-manifests\.js\?v=manifest-stop-location-20261204/);
+  const coreVersion = html.match(/global-driver-core\.js\?v=([\w-]+)/)?.[1];
+  const manifestsVersion = html.match(/global-driver-manifests\.js\?v=([\w-]+)/)?.[1];
+  assert.ok(coreVersion, 'o core deve ter cache-buster');
+  assert.equal(manifestsVersion, coreVersion, 'core e runtime devem usar o mesmo cache-buster');
   assert.match(ui, /global-driver-manifests\.css\?v=driver-route-reorder-20261204/);
   assert.match(css, /\.gd-conversation-panel/);
   assert.match(css, /\.gd-unread-badge/);
