@@ -11,6 +11,7 @@
     manifests: [], pending: [], details: new Map(), active: null, form: null, invoices: [], rules: [],
     file: null, fileHash: '', fileUrl: '', route: null, routeId: null, sequence: [],
     driverManifests: [], completedManifestLinks: [], driverBusy: false, driverDataLoaded: false, driverLoadError: '', driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null, monitorData: [], monitorGps: [], monitorLastValidGps: new Map(), monitorSelected: null, monitorTimer: null, monitorGpsTimer: null, monitorClockTimer: null, monitorChannel: null, monitorBusy: false, monitorRefreshQueued: false, monitorRefreshedAt: null, messageChannel: null, messageChannelUser: null,
+    messageRows: new Map(), unreadByManifest: new Map(), messageRecoveryBusy: false, messageRecoveryLastAt: 0, messagePollTimer: null, messageToastTimer: null, messagePanelManifest: null, messagePanelSafe: false, messagePanelSendAllowed: false, messageSeenObserver: null, messageAudioContext: null,
     operationalSettings: null, settingsLoaded: false, settingsLoading: null, completionBusy: false, activeTrip: null, autoGroupedInvoiceCount: 0
   };
   const esc = (value = '') => String(value).replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[m]));
@@ -58,7 +59,7 @@
   };
   const addStyles = () => {
     if (!document.querySelector('link[data-global-driver-manifest-css]')) {
-      const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'global-driver-manifests.css?v=gps-fix-20261204'; link.dataset.globalDriverManifestCss = '1'; document.head.append(link);
+      const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'global-driver-manifests.css?v=messages-fix-20261204'; link.dataset.globalDriverManifestCss = '1'; document.head.append(link);
     }
   };
   const addPage = () => {
@@ -618,7 +619,7 @@
     if(!state.settingsLoaded) throw new Error('Confirme as configurações operacionais antes de importar.');
     const files=document.createElement('input'); files.type='file';files.accept='application/pdf,.pdf';files.onchange=async()=>{try{await parsePdf(files.files?.[0]);}catch(e){showError(e);}};files.click();
   };
-  const openPageHandler = (id) => { document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'||id==='gdMonitor'); if(id==='manifestos'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().then(loadAdminData).catch(showError); if(id==='config'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().catch(showError); if(id==='gdMonitor'&&legacy.perfil?.perfil==='admin'){ensureMessageRealtime();loadOperationalSettings().catch(()=>{});loadMonitoring().catch(showError);} };
+  const openPageHandler = (id) => { document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'||id==='gdMonitor'); if(id==='manifestos'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().then(loadAdminData).catch(showError); if(id==='config'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().catch(showError); if(id==='gdMonitor'&&legacy.perfil?.perfil==='admin'){ensureMessageRealtime();loadOperationalSettings().catch(()=>{});loadMonitoring().then(()=>recoverPendingMessages(true)).catch(showError);} };
 
   // Driver manifesto navigation: one persistent trip per manifesto; legacy deliveries remain for avulsos only.
   const manifestStatusLabel=(value)=>({released:'Disponível',in_progress:'Em andamento',completed:'Concluído',planned:'Planejado',draft:'Rascunho',cancelled:'Cancelado'}[value]||'Disponível');
@@ -657,7 +658,7 @@
       }).join('');
       const observations=manifest.observacoes_originais||'Sem observações operacionais registradas.';
       const statusLine=current?`Parada ${currentStopNo} de ${trip.totalStops} · NF ${current.numero_nf||'—'} · ${current.destinatario||''}`:failures?`Todas as paradas foram visitadas; ${failures} insucesso(s) registrado(s).`:'Todas as entregas resolvidas.';
-      return `<article class="panel gd-manifestDriver" data-gd-manifest-card="${esc(manifest.id)}"><h2>Manifesto ${esc(manifest.numero_manifesto)} · ${esc(manifestStatusLabel(manifest.status))}</h2>${provisional?'<div class="gd-alert">Rota ainda não validada. Sequência provisória; viabilidade dos horários pendente e sem previsões fictícias.</div>':''}<div class="gd-stat gd-trip-stats"><div><span>Notas fiscais</span><b>${trip.totalInvoices}</b></div><div><span>Paradas</span><b>${trip.totalStops}</b></div><div><span>Progresso</span><b>${trip.completedInvoices}/${trip.totalInvoices}</b></div><div><span>Conclusão</span><b>${trip.progressPercent}%</b></div></div><div class="gd-progress"><span style="width:${trip.progressPercent}%"></span></div>${manifest.status==='in_progress'?`<p class="gd-current-stop"><b>${esc(statusLine)}</b></p>`:''}<h3>Sequência programada</h3><ol class="gd-trip-stops">${stopsHtml}</ol><div class="gd-observations gd-driver-observations"><b>Observações operacionais completas</b><br>${highlightOperationalNotes(observations)}</div><div class="gd-toolbar gd-trip-actions">${primary}${manifest.status!=='completed'?`<button type="button" class="btn ghost" data-gd-driver-message="${esc(manifest.id)}">Mensagens</button><button type="button" class="btn ghost" data-gd-driver-reorder="${esc(manifest.id)}">Alterar sequência</button>`:''}</div></article>`;
+      return `<article class="panel gd-manifestDriver" data-gd-manifest-card="${esc(manifest.id)}"><h2>Manifesto ${esc(manifest.numero_manifesto)} · ${esc(manifestStatusLabel(manifest.status))}</h2>${provisional?'<div class="gd-alert">Rota ainda não validada. Sequência provisória; viabilidade dos horários pendente e sem previsões fictícias.</div>':''}<div class="gd-stat gd-trip-stats"><div><span>Notas fiscais</span><b>${trip.totalInvoices}</b></div><div><span>Paradas</span><b>${trip.totalStops}</b></div><div><span>Progresso</span><b>${trip.completedInvoices}/${trip.totalInvoices}</b></div><div><span>Conclusão</span><b>${trip.progressPercent}%</b></div></div><div class="gd-progress"><span style="width:${trip.progressPercent}%"></span></div>${manifest.status==='in_progress'?`<p class="gd-current-stop"><b>${esc(statusLine)}</b></p>`:''}<h3>Sequência programada</h3><ol class="gd-trip-stops">${stopsHtml}</ol><div class="gd-observations gd-driver-observations"><b>Observações operacionais completas</b><br>${highlightOperationalNotes(observations)}</div><div class="gd-toolbar gd-trip-actions">${primary}${manifest.status!=='completed'?`<button type="button" class="btn ghost" data-gd-driver-message="${esc(manifest.id)}">Mensagens <span class="gd-unread-badge" data-gd-unread-count hidden>0</span></button><button type="button" class="btn ghost" data-gd-driver-reorder="${esc(manifest.id)}">Alterar sequência</button>`:''}</div></article>`;
     }).join('');
     const pendingStandalone=view.standaloneDeliveries.filter((delivery)=>String(delivery.status||'pendente')!=='entregue'&&!delivery.confirmado);
     const avulsoHtml=pendingStandalone.length?`<section class="gd-standalone"><h2>Entregas avulsas</h2>${pendingStandalone.map((delivery)=>`<article class="panel gd-standalone-card"><h3>NF ${esc(delivery.numero_nf||'—')} · ${esc(nomeDestinatario(delivery.destinatario)||'Destinatário')}</h3><p>${esc(delivery.endereco_entrega||'Endereço não cadastrado')} · ${esc([delivery.cidade,delivery.uf].filter(Boolean).join('/'))}</p><button type="button" class="btn orange full" data-gd-single-nav="${esc(delivery.id)}">Iniciar rota avulsa</button></article>`).join('')}</section>`:'';
@@ -679,6 +680,7 @@
     root.querySelectorAll('[data-gd-proof]').forEach((button)=>button.addEventListener('click',()=>window.abrirComprovante?.(button.dataset.gdProof)));
     root.querySelectorAll('[data-gd-driver-reorder]').forEach((button)=>button.addEventListener('click',()=>openReorder(button.dataset.gdDriverReorder)));
     root.querySelectorAll('[data-gd-driver-message]').forEach((button)=>button.addEventListener('click',()=>manageConversation(button.dataset.gdDriverMessage).catch(showError)));
+    updateMessageBadges();
   };
 
   const renderTripRouteContext = (detail,trip,invoice) => {
@@ -722,6 +724,7 @@
         }
       }
       renderDriverCards();
+      await recoverPendingMessages(true);
     }catch(error){console.warn('Manifestos do motorista:',error.message);state.driverLoadError='Não foi possível carregar os manifestos. Atualize a tela ou solicite apoio à central; as NFs não foram exibidas como avulsas para evitar duplicidade.';renderDriverCards();}finally{state.driverBusy=false;}
   };
 
@@ -806,17 +809,183 @@
       if(legacy.perfil?.perfil==='motorista'&&document.visibilityState==='visible')legacy.carregarEntregas().catch((error)=>console.warn('Atualização de entregas:',error.message));
     },350);
   };
+  const messageDetailFor=(manifestId)=>detailForManifest(manifestId)||state.monitorData.find((detail)=>String(detail.manifest?.id)===String(manifestId))||null;
+  const messageUnreadCount=(manifestId,rows)=>{
+    const userId=String(legacy.perfil?.user_id||''),detail=messageDetailFor(manifestId),driverId=String(detail?.manifest?.motorista_id||'');
+    return (rows||[]).filter((message)=>!message.read_at&&(legacy.perfil?.perfil==='motorista'?String(message.recipient_user_id)===userId:String(message.sender_user_id)===driverId&&driverId!==userId)).length;
+  };
+  const updateMessageBadges=()=>{
+    document.querySelectorAll('[data-gd-unread-count]').forEach((badge)=>{
+      const button=badge.closest('[data-gd-driver-message],[data-gd-monitor-message],[data-gd-nav-message]');
+      const id=button?.dataset.gdDriverMessage||button?.dataset.gdMonitorMessage||button?.dataset.gdNavMessage||'';
+      const count=Number(state.unreadByManifest.get(String(id))||0);
+      badge.textContent=count>99?'99+':String(count);badge.hidden=count===0;
+      badge.setAttribute('aria-label',`${count} mensagens não lidas`);
+    });
+    const navButton=document.getElementById('gdNavMessages');
+    if(navButton){const active=readActiveTrip();const first=[...state.unreadByManifest].find(([,count])=>count>0)?.[0];navButton.dataset.gdNavMessage=String(active?.manifest_id||first||'');const count=[...state.unreadByManifest.values()].reduce((total,value)=>total+Number(value||0),0);const badge=navButton.querySelector('[data-gd-unread-count]');if(badge){badge.textContent=count>99?'99+':String(count);badge.hidden=count===0;badge.setAttribute('aria-label',`${count} mensagens não lidas`);}}
+  };
+  const mergeMessageRows=(manifestId,incoming)=>{
+    const id=String(manifestId),merged=new Map((state.messageRows.get(id)||[]).map((message)=>[String(message.id),message]));
+    for(const message of incoming||[])if(message?.id)merged.set(String(message.id),{...merged.get(String(message.id)),...message});
+    const rows=[...merged.values()].sort((a,b)=>Date.parse(a.created_at||0)-Date.parse(b.created_at||0)||String(a.id).localeCompare(String(b.id)));
+    state.messageRows.set(id,rows);state.unreadByManifest.set(id,messageUnreadCount(id,rows));updateMessageBadges();
+    if(String(state.messagePanelManifest)===id&&state.messagePanelSafe)renderConversationMessages();
+    return rows;
+  };
+  const isDriverMessage=(message)=>{
+    const detail=messageDetailFor(message?.manifesto_id);return !!detail&&String(message?.sender_user_id)===String(detail.manifest?.motorista_id||'');
+  };
+  const isIncomingMessage=(message)=>{
+    const userId=String(legacy.perfil?.user_id||'');
+    return String(message?.recipient_user_id)===userId||(legacy.perfil?.perfil==='admin'&&isDriverMessage(message)&&String(message?.sender_user_id)!==userId);
+  };
+  const messageCanBeReadHere=(message)=>{
+    if(legacy.perfil?.perfil==='motorista')return String(message?.recipient_user_id)===String(legacy.perfil?.user_id||'');
+    return legacy.perfil?.perfil==='admin'&&isDriverMessage(message);
+  };
+  const playMessageAlert=()=>{
+    try{
+      const AudioContextClass=window.AudioContext||window.webkitAudioContext;
+      if(AudioContextClass&&!state.messageAudioContext)state.messageAudioContext=new AudioContextClass();
+      const context=state.messageAudioContext;if(context?.state==='suspended')context.resume().catch(()=>{});
+      if(context?.state==='running'){
+        [880,660].forEach((frequency,index)=>{const oscillator=context.createOscillator(),gain=context.createGain(),start=context.currentTime+index*.18;oscillator.frequency.value=frequency;oscillator.type='sine';gain.gain.setValueAtTime(.0001,start);gain.gain.exponentialRampToValueAtTime(.12,start+.025);gain.gain.exponentialRampToValueAtTime(.0001,start+.13);oscillator.connect(gain);gain.connect(context.destination);oscillator.start(start);oscillator.stop(start+.14);});
+      }
+    }catch(_){}
+    try{if(document.visibilityState==='visible'&&typeof navigator!=='undefined'&&typeof navigator.vibrate==='function')navigator.vibrate([80,45,80]);}catch(_){}
+  };
+  const showMessageToast=(manifestId,{canOpen=true}={})=>{
+    let toast=document.getElementById('gdMessageToast');
+    if(!toast){toast=document.createElement('div');toast.id='gdMessageToast';toast.className='gd-message-toast';toast.setAttribute('role','status');toast.setAttribute('aria-live','polite');document.body.append(toast);}
+    toast.replaceChildren();const text=document.createElement('span');text.textContent=legacy.perfil?.perfil==='motorista'?'Nova mensagem. Pare em local seguro para consultar.':'Nova resposta do motorista.';toast.append(text);
+    const nav=document.getElementById('rotaIntegrada'),inNavigation=!!nav?.classList.contains('nav-expand');toast.dataset.navigation=inNavigation?'true':'false';
+    if(canOpen&&!inNavigation){const button=document.createElement('button');button.type='button';button.className='gd-smallbtn';button.textContent='Abrir conversa';button.addEventListener('click',()=>manageConversation(manifestId).catch((error)=>{const status=document.getElementById('gdConversationStatus');if(status)status.textContent=error.message;}));toast.append(button);}
+    toast.hidden=false;clearTimeout(state.messageToastTimer);state.messageToastTimer=setTimeout(()=>{toast.hidden=true;},7000);
+  };
   const notifyIncomingMessage=(row)=>{
-    if(!row||row.recipient_user_id!==legacy.perfil?.user_id)return;
-    if('Notification' in window&&Notification.permission==='granted')try{new Notification('Nova mensagem · Global Driver',{body:'Há uma nova mensagem vinculada a uma viagem. Consulte quando estiver parado em local seguro.',tag:`gd-msg-${row.manifesto_id}`,data:{manifestId:row.manifesto_id}});}catch(_){}
-    const nav=document.getElementById('rotaIntegrada');if(nav?.classList.contains('nav-expand'))return;
-    let toast=document.getElementById('gdMessageToast');if(!toast){toast=document.createElement('div');toast.id='gdMessageToast';toast.className='gd-message-toast';document.body.append(toast);}
-    toast.innerHTML=`Nova mensagem vinculada a uma viagem. <button type="button" class="gd-smallbtn">Abrir conversa</button>`;toast.querySelector('button').onclick=()=>manageConversation(row.manifesto_id).catch(showError);toast.hidden=false;clearTimeout(state.messageToastTimer);state.messageToastTimer=setTimeout(()=>{toast.hidden=true;},12000);
+    if(!row||!isIncomingMessage(row))return;
+    playMessageAlert();
+    if(document.visibilityState==='hidden'&&'Notification' in window&&Notification.permission==='granted')try{new Notification('Nova mensagem · Global Driver',{body:'Mensagem recebida. Consulte somente quando estiver parado em local seguro.',tag:`gd-msg-${row.manifesto_id}`,data:{manifestId:row.manifesto_id}});}catch(_){}
+    showMessageToast(row.manifesto_id,{canOpen:true});
+  };
+  const acknowledgeMessageReceived=async(message)=>{
+    if(!message||message.received_at||!isIncomingMessage(message))return;
+    try{const result=await invoke({action:'receive-message',manifest_id:message.manifesto_id,message_id:message.id});if(result.received)mergeMessageRows(message.manifesto_id,[{...message,...result.received}]);}
+    catch(error){console.warn('Confirmação de recebimento da mensagem:',error.message);}
+  };
+  const refreshUnreadCounts=async()=>{
+    if(!legacy.perfil?.user_id)return;
+    const result=await invoke({action:'list-unread-messages'}),counts=new Map();
+    for(const message of result.messages||[]){const id=String(message.manifesto_id);counts.set(id,(counts.get(id)||0)+1);const cached=state.messageRows.get(id);if(cached?.some((row)=>String(row.id)===String(message.id)))mergeMessageRows(id,[message]);}
+    state.unreadByManifest=counts;updateMessageBadges();return result.messages||[];
+  };
+  const loadConversationMessages=async(manifestId)=>{
+    const messages=[];let offset=0,hasMore=true;
+    while(hasMore){const page=await invoke({action:'list-messages',manifest_id:manifestId,limit:500,offset});messages.push(...(page.messages||[]));hasMore=page.has_more===true;offset=Number(page.next_offset||offset+500);if(offset>100000)throw new Error('O histórico excede o limite de paginação disponível.');}
+    return messages;
+  };
+  const recoverPendingMessages=async(force=false)=>{
+    if(!legacy.perfil?.user_id||state.messageRecoveryBusy)return;
+    const now=Date.now();if(!force&&now-state.messageRecoveryLastAt<30000)return;
+    state.messageRecoveryBusy=true;state.messageRecoveryLastAt=now;
+    try{const pending=await refreshUnreadCounts();await mapLimit(pending,6,(message)=>acknowledgeMessageReceived(message));if(state.messagePanelManifest&&state.messagePanelSafe){const rows=await loadConversationMessages(state.messagePanelManifest);mergeMessageRows(state.messagePanelManifest,rows);await mapLimit(rows.filter((message)=>messageCanBeReadHere(message)&&!message.received_at),6,(message)=>acknowledgeMessageReceived(message));}}
+    catch(error){console.warn('Recuperação de mensagens pendentes:',error.message);}
+    finally{state.messageRecoveryBusy=false;}
+  };
+  const applyMessageRealtime=(payload)=>{
+    const row=payload?.new;if(!row?.manifesto_id||!row?.id)return;
+    mergeMessageRows(row.manifesto_id,[row]);
+    if(payload.eventType==='INSERT'){notifyIncomingMessage(row);acknowledgeMessageReceived(row);}
+  };
+  const messageStatusText=(message)=>{
+    const received=message.received_at?`Recebida ${fmt(message.received_at)}`:message.read_at?'Recebida (horário não registrado)':'Aguardando recebimento';
+    const read=message.read_at?`Lida ${fmt(message.read_at)}`:'Não lida';
+    return `Enviada ${fmt(message.created_at)} · ${received} · ${read}`;
+  };
+  const renderConversationMessages=()=>{
+    const list=document.getElementById('gdConversationMessages'),manifestId=String(state.messagePanelManifest||'');
+    if(!list||!manifestId||!state.messagePanelSafe)return;
+    const detail=messageDetailFor(manifestId),driverId=String(detail?.manifest?.motorista_id||''),userId=String(legacy.perfil?.user_id||'');
+    const messages=state.messageRows.get(manifestId)||[];
+    list.innerHTML=messages.map((message)=>{
+      const outgoing=String(message.sender_user_id)===userId,driverSent=String(message.sender_user_id)===driverId;
+      const sender=outgoing?(legacy.perfil?.perfil==='motorista'?'Você':'Central'):legacy.perfil?.perfil==='motorista'?'Central':driverSent?(detail?.manifest?.motorista_nome||'Motorista'):'Central';
+      const canRead=messageCanBeReadHere(message)&&!message.read_at;
+      return `<article class="gd-message-bubble ${outgoing?'outgoing':'incoming'}" data-gd-message-id="${esc(message.id)}" data-gd-message-unread="${canRead?'true':'false'}"><b>${esc(sender)}</b><p>${esc(message.body||'')}</p><time datetime="${esc(message.created_at||'')}">${esc(fmt(message.created_at))}</time><small class="gd-message-stages">${esc(messageStatusText(message))}</small></article>`;
+    }).join('')||'<div class="gd-empty">Ainda não há mensagens nesta viagem.</div>';
+    list.scrollTop=list.scrollHeight;
+    state.messageSeenObserver?.disconnect();
+    if(typeof window.IntersectionObserver==='function'){
+      state.messageSeenObserver=new window.IntersectionObserver((entries)=>{for(const entry of entries)if(entry.isIntersecting&&entry.intersectionRatio>=.7){const id=entry.target.dataset.gdMessageId,message=(state.messageRows.get(manifestId)||[]).find((row)=>String(row.id)===String(id));if(message&&messageCanBeReadHere(message)&&!message.read_at)markMessageRead(manifestId,message).catch((error)=>console.warn('Confirmação de leitura:',error.message));}}, {root:list,threshold:.7});
+      list.querySelectorAll('[data-gd-message-unread="true"]').forEach((element)=>state.messageSeenObserver.observe(element));
+    }
+  };
+  const markMessageRead=async(manifestId,message)=>{
+    if(!messageCanBeReadHere(message)||message.read_at)return;
+    const result=await invoke({action:'read-message',manifest_id:manifestId,message_id:message.id});
+    if(result.read)mergeMessageRows(manifestId,[{...message,...result.read}]);
+  };
+  const ensureMessagePanel=()=>{
+    let panel=document.getElementById('gdConversationPanel');if(panel)return panel;
+    const main=document.querySelector('#app main');if(!main)return null;
+    panel=document.createElement('aside');panel.id='gdConversationPanel';panel.className='gd-conversation-panel';panel.hidden=true;panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','false');panel.setAttribute('aria-labelledby','gdConversationTitle');
+    panel.innerHTML='<header class="gd-conversation-header"><div><b id="gdConversationTitle">Conversa do manifesto</b><small id="gdConversationSubtitle">Histórico vinculado à viagem</small></div><button type="button" class="gd-smallbtn" id="gdConversationClose" aria-label="Fechar conversa">×</button></header><div id="gdConversationSafetyGate" class="gd-conversation-safety" hidden><b>Somente parado em local seguro</b><p>Pare o veículo e pause a navegação antes de consultar ou responder.</p><label class="gd-check"><input type="checkbox" id="gdConversationSafe"> Confirmo que estou parado em local seguro.</label></div><div id="gdConversationMessages" class="gd-conversation-messages" role="log" aria-live="polite" aria-relevant="additions text"></div><form id="gdConversationForm" class="gd-conversation-form"><label class="gd-sr-only" for="gdConversationInput">Mensagem</label><textarea id="gdConversationInput" maxlength="1000" rows="2" placeholder="Digite sua mensagem…" required></textarea><button type="submit" class="btn orange" id="gdConversationSend">Enviar</button><p id="gdConversationStatus" role="status" aria-live="polite"></p></form>';
+    const monitorGrid=legacy.perfil?.perfil==='admin'?document.querySelector('#gdMonitor .gd-monitor-grid'):null;
+    if(monitorGrid){panel.classList.add('gd-monitor-conversation-panel');monitorGrid.append(panel);}else main.append(panel);
+    panel.querySelector('#gdConversationClose').addEventListener('click',closeConversation);
+    panel.querySelector('#gdConversationSafe').addEventListener('change',(event)=>{
+      state.messagePanelSafe=event.target.checked;
+      const list=panel.querySelector('#gdConversationMessages'),form=panel.querySelector('#gdConversationForm'),isDriver=legacy.perfil?.perfil==='motorista';
+      list.hidden=isDriver&&!state.messagePanelSafe;form.querySelector('#gdConversationInput').disabled=isDriver&&(!state.messagePanelSafe||!state.messagePanelSendAllowed);form.querySelector('#gdConversationSend').disabled=isDriver&&(!state.messagePanelSafe||!state.messagePanelSendAllowed);
+      if(state.messagePanelSafe)renderConversationMessages();else{state.messageSeenObserver?.disconnect();list.innerHTML='';}
+    });
+    panel.querySelector('#gdConversationForm').addEventListener('submit',async(event)=>{
+      event.preventDefault();const manifestId=String(state.messagePanelManifest||''),detail=messageDetailFor(manifestId),isDriver=legacy.perfil?.perfil==='motorista';
+      const input=panel.querySelector('#gdConversationInput'),button=panel.querySelector('#gdConversationSend'),status=panel.querySelector('#gdConversationStatus'),body=String(input.value||'').trim();
+      if(!manifestId||!body)return;
+      if(isDriver&&(!state.messagePanelSafe||!panel.querySelector('#gdConversationSafe').checked||legacy.navigationActive||readActiveTrip(manifestId)?.paused===false)){status.textContent='Pare e pause a navegação em local seguro antes de responder.';return;}
+      if(isDriver&&detail?.manifest?.status!=='in_progress'){status.textContent='O motorista só pode responder durante uma viagem ativa.';return;}
+      button.disabled=true;status.textContent='Enviando…';
+      try{const result=await invoke({action:'send-message',manifest_id:manifestId,body,safe_to_message:isDriver?panel.querySelector('#gdConversationSafe').checked:true});mergeMessageRows(manifestId,[result.message]);input.value='';status.textContent=`Enviada ${fmt(result.message.created_at)} · aguardando recebimento.`;}
+      catch(error){status.textContent=`Não enviada: ${error.message}. A mensagem não foi registrada.`;}
+      finally{button.disabled=false;input.focus();}
+    });
+    return panel;
+  };
+  const closeConversation=()=>{const panel=document.getElementById('gdConversationPanel');if(!panel)return;state.messageSeenObserver?.disconnect();panel.hidden=true;document.querySelector('#gdMonitor .gd-monitor-grid')?.classList.remove('gd-monitor-grid-conversation');state.messagePanelManifest=null;state.messagePanelSafe=false;state.messagePanelSendAllowed=false;};
+  const manageConversation=async(manifestId)=>{
+    const id=String(manifestId||'');if(!id)throw new Error('Selecione um manifesto para abrir a conversa.');
+    const panel=ensureMessagePanel();if(!panel)throw new Error('A conversa não está disponível nesta tela.');
+    let detail=messageDetailFor(id);if(!detail){detail=await invoke({action:'get',id});if(legacy.perfil?.perfil==='motorista')state.driverManifests.push(detail);else state.monitorData.push(detail);}
+    const isDriver=legacy.perfil?.perfil==='motorista',activeTrip=readActiveTrip(id);
+    if(isDriver&&(legacy.navigationActive||activeTrip?.paused===false)){showMessageToast(id,{canOpen:false});return;}
+    state.messagePanelManifest=id;state.messagePanelSafe=!isDriver;state.messagePanelSendAllowed=!isDriver||detail.manifest?.status==='in_progress';if(!isDriver)document.querySelector('#gdMonitor .gd-monitor-grid')?.classList.add('gd-monitor-grid-conversation');panel.hidden=false;
+    panel.querySelector('#gdConversationTitle').textContent=`Manifesto ${detail.manifest?.numero_manifesto||''} · ${isDriver?'Central':'Motorista'}`;
+    panel.querySelector('#gdConversationSubtitle').textContent=`${detail.manifest?.motorista_nome||'Motorista'} · ${({released:'Disponível',in_progress:'Em viagem',completed:'Concluído'})[detail.manifest?.status]||detail.manifest?.status||'Manifesto'}`;
+    const gate=panel.querySelector('#gdConversationSafetyGate'),safe=panel.querySelector('#gdConversationSafe'),list=panel.querySelector('#gdConversationMessages'),input=panel.querySelector('#gdConversationInput'),send=panel.querySelector('#gdConversationSend'),status=panel.querySelector('#gdConversationStatus');
+    gate.hidden=!isDriver;safe.checked=false;list.hidden=isDriver;input.disabled=isDriver;send.disabled=isDriver;input.value='';
+    status.textContent=isDriver&&detail.manifest?.status!=='in_progress'?'A conversa está disponível para consulta; respostas serão habilitadas quando a viagem estiver em andamento.':'';
+    list.innerHTML='<div class="gd-empty">Carregando histórico…</div>';
+    try{
+      const messages=await loadConversationMessages(id);mergeMessageRows(id,messages);
+      await mapLimit(messages.filter((message)=>!message.received_at&&isIncomingMessage(message)),6,(message)=>acknowledgeMessageReceived(message));
+      if(!isDriver)renderConversationMessages();
+      await refreshUnreadCounts();
+    }catch(error){status.textContent=`Não foi possível carregar o histórico: ${error.message}`;}
+  };
+  const lockDriverConversation=()=>{
+    if(legacy.perfil?.perfil!=='motorista')return;
+    const panel=document.getElementById('gdConversationPanel');if(!panel||panel.hidden)return;
+    closeConversation();
   };
   const ensureMessageRealtime=()=>{
     const userId=legacy.perfil?.user_id;if(!userId||!legacy.sb?.channel||state.messageChannelUser===userId)return;
     if(state.messageChannel)legacy.sb.removeChannel?.(state.messageChannel);state.messageChannelUser=userId;
-    state.messageChannel=legacy.sb.channel(`global-driver-messages-${userId}`).on('postgres_changes',{event:'INSERT',schema:'public',table:'global_manifesto_mensagens',filter:`recipient_user_id=eq.${userId}`},payload=>notifyIncomingMessage(payload.new)).subscribe();
+    state.messageChannel=legacy.sb.channel(`global-driver-messages-${userId}`)
+      .on('postgres_changes',{event:'*',schema:'public',table:'global_manifesto_mensagens'},applyMessageRealtime)
+      .subscribe((status)=>{if(status==='SUBSCRIBED')recoverPendingMessages(true);else if(['CHANNEL_ERROR','TIMED_OUT','CLOSED'].includes(status))setTimeout(()=>recoverPendingMessages(true),2000);});
+    if(!state.messagePollTimer)state.messagePollTimer=setInterval(()=>{if(document.visibilityState==='visible')recoverPendingMessages(false);},15000);
   };
   const ensureDriverRealtime = () => {
     const userId=legacy.perfil?.perfil==='motorista'?legacy.perfil.user_id:null;if(!userId||!legacy.sb?.channel)return;
@@ -838,14 +1007,18 @@
     const originalRender=window.renderEntregas;
     if(typeof originalRender==='function')window.renderEntregas=function(){originalRender();if(legacy.perfil?.perfil==='motorista'){ensureDriverRealtime();renderDriverCards();refreshDriver();}};
     const originalNavToggle=window.ativarNav;
-    if(typeof originalNavToggle==='function')window.ativarNav=function(...args){const result=originalNavToggle.apply(this,args);const saved=readActiveTrip();if(saved)saveActiveTrip({...saved,paused:!legacy.navigationActive});return result;};
+    if(typeof originalNavToggle==='function')window.ativarNav=function(...args){const result=originalNavToggle.apply(this,args);const saved=readActiveTrip();if(saved)saveActiveTrip({...saved,paused:!legacy.navigationActive});if(legacy.navigationActive)lockDriverConversation();return result;};
     const originalCloseRoute=window.fecharRota;
     if(typeof originalCloseRoute==='function')window.fecharRota=function(...args){const saved=readActiveTrip();if(saved)saveActiveTrip({...saved,paused:true});const result=originalCloseRoute.apply(this,args);renderDriverCards();return result;};
     const originalOpenRoute=window.abrirRotaEntrega;
     if(typeof originalOpenRoute==='function')window.abrirRotaEntrega=async function(id,...args){const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(id)){document.getElementById('gdTripRouteNotes')?.remove();document.getElementById('gdTripRouteControls')?.remove();}return originalOpenRoute.call(this,id,...args);};
     if(legacy.perfil?.perfil==='admin'){addNavigation();}
     if(legacy.perfil?.perfil==='motorista'){ensureDriverRealtime();refreshDriver();}
-    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&legacy.perfil?.perfil==='motorista')scheduleDriverRefresh();});
+    document.getElementById('gdNavMessages')?.addEventListener('click',()=>{const button=document.getElementById('gdNavMessages'),id=button?.dataset.gdNavMessage||readActiveTrip()?.manifest_id;if(id)manageConversation(id).catch((error)=>{const status=document.getElementById('gdConversationStatus');if(status)status.textContent=error.message;});else showMessage('Nenhuma conversa de manifesto disponível.','gd-alert');});
+    const primeMessageAudio=()=>{try{const AudioContextClass=window.AudioContext||window.webkitAudioContext;if(AudioContextClass&&!state.messageAudioContext)state.messageAudioContext=new AudioContextClass();if(state.messageAudioContext?.state==='suspended')state.messageAudioContext.resume().catch(()=>{});}catch(_){}};
+    document.addEventListener('pointerdown',primeMessageAudio,{once:true,passive:true});
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){if(legacy.perfil?.perfil==='motorista')scheduleDriverRefresh();recoverPendingMessages(true);}});
+    window.addEventListener('online',()=>recoverPendingMessages(true));
   };
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else install();
 
@@ -1036,9 +1209,9 @@
     const target=document.getElementById('gdMonitorDetail');if(!target)return;const d=state.monitorData.find(x=>String(x.manifest.id)===String(state.monitorSelected));if(!d){target.innerHTML='<div class="gd-empty">Selecione um motorista ou manifesto para ver rota e eventos registrados.</div>';return;}
     const t=monitorTarget(d),timeline=buildMonitorTimeline(d);const notes=d.manifest.observacoes_originais||'Sem observações registradas.';const completed=d.invoices.filter(i=>i.delivery_status==='entregue');
     const signal=gpsSignalInfo(t.gps),known=!!t.gps,stamp=t.gps?.atualizado_em||'',point=t.gps&&monitorGeoPoint(t.gps.latitude,t.gps.longitude);
-    target.innerHTML=`<div class="gd-monitor-detail-head"><h2>${esc(d.manifest.motorista_nome||'Motorista')} · Manifesto ${esc(d.manifest.numero_manifesto)}</h2><span class="gd-risk ${t.risk}">${esc(monitorRiskLabel(t.risk))}</span></div><div class="gd-monitor-facts"><div class="gd-monitor-gps-fact"><b>Sinal GPS</b><span class="gd-gps-status ${signal.color}" data-gd-gps-status data-gd-gps-known="${known}" data-gd-gps-at="${esc(stamp)}"><b data-gd-gps-label>${esc(signal.label)}</b></span><div class="gd-location-last"><b>Última localização recebida:</b><br>${esc(known?monitorTimestampLabel(stamp):'Nenhuma posição válida registrada')}</div><div><b>Tempo sem comunicação:</b> <span data-gd-gps-age>${esc(signal.elapsed)}</span></div><div><b>Última posição válida:</b> ${point?`${esc(point[0])}, ${esc(point[1])}`:'não registrada'}</div></div><div>Próxima parada: ${esc(t.stop?.destinatario||'—')}</div><div>Previsão: ${t.eta!==null?esc(fmt(new Date(t.eta).toISOString())):'indisponível (sem rota validada/ETA)'}</div><div>Velocidade, rumo, tempo parado e percurso histórico: não persistidos.</div><div>Distância restante: indisponível (o sistema só persiste a distância total da rota)</div><div>Agendamento/prazo: ${t.stop?esc(fmt(t.stop.janela_fim||t.stop.prazo_ate)):'—'}</div></div>${t.provisional?'<div class="gd-alert">Rota pendente de validação. Não há ETA exibida.</div>':''}<div class="gd-toolbar"><button class="btn orange" data-gd-monitor-message="${esc(d.manifest.id)}">Mensagens (${esc(d.manifest.numero_manifesto)})</button></div><h3>Observações operacionais</h3><div class="gd-observations">${highlightOperationalNotes(notes)}</div><h3>Timeline (somente eventos registrados)</h3><ol class="gd-monitor-timeline">${timeline.map(([at,label])=>`<li><time>${esc(fmt(at))}</time> ${esc(label)}</li>`).join('')||'<li>Sem eventos registrados.</li>'}</ol><h3>Entregas</h3><p>${completed.length} entregues · ${d.invoices.length-completed.length} pendentes.</p>`;
+    target.innerHTML=`<div class="gd-monitor-detail-head"><h2>${esc(d.manifest.motorista_nome||'Motorista')} · Manifesto ${esc(d.manifest.numero_manifesto)}</h2><span class="gd-risk ${t.risk}">${esc(monitorRiskLabel(t.risk))}</span></div><div class="gd-monitor-facts"><div class="gd-monitor-gps-fact"><b>Sinal GPS</b><span class="gd-gps-status ${signal.color}" data-gd-gps-status data-gd-gps-known="${known}" data-gd-gps-at="${esc(stamp)}"><b data-gd-gps-label>${esc(signal.label)}</b></span><div class="gd-location-last"><b>Última localização recebida:</b><br>${esc(known?monitorTimestampLabel(stamp):'Nenhuma posição válida registrada')}</div><div><b>Tempo sem comunicação:</b> <span data-gd-gps-age>${esc(signal.elapsed)}</span></div><div><b>Última posição válida:</b> ${point?`${esc(point[0])}, ${esc(point[1])}`:'não registrada'}</div></div><div>Próxima parada: ${esc(t.stop?.destinatario||'—')}</div><div>Previsão: ${t.eta!==null?esc(fmt(new Date(t.eta).toISOString())):'indisponível (sem rota validada/ETA)'}</div><div>Velocidade, rumo, tempo parado e percurso histórico: não persistidos.</div><div>Distância restante: indisponível (o sistema só persiste a distância total da rota)</div><div>Agendamento/prazo: ${t.stop?esc(fmt(t.stop.janela_fim||t.stop.prazo_ate)):'—'}</div></div>${t.provisional?'<div class="gd-alert">Rota pendente de validação. Não há ETA exibida.</div>':''}<div class="gd-toolbar"><button class="btn orange" data-gd-monitor-message="${esc(d.manifest.id)}">Mensagens (${esc(d.manifest.numero_manifesto)}) <span class="gd-unread-badge" data-gd-unread-count hidden>0</span></button></div><h3>Observações operacionais</h3><div class="gd-observations">${highlightOperationalNotes(notes)}</div><h3>Timeline (somente eventos registrados)</h3><ol class="gd-monitor-timeline">${timeline.map(([at,label])=>`<li><time>${esc(fmt(at))}</time> ${esc(label)}</li>`).join('')||'<li>Sem eventos registrados.</li>'}</ol><h3>Entregas</h3><p>${completed.length} entregues · ${d.invoices.length-completed.length} pendentes.</p>`;
     target.querySelector('[data-gd-monitor-message]')?.addEventListener('click',()=>manageConversation(d.manifest.id).catch(showError));
-    refreshMonitorLiveCounters();
+    updateMessageBadges();refreshMonitorLiveCounters();
   };
   const loadMonitoring=async()=>{
     if(legacy.perfil?.perfil!=='admin')return;if(state.monitorBusy){state.monitorRefreshQueued=true;return;}state.monitorBusy=true;await loadOperationalSettings().catch(()=>{});
@@ -1055,16 +1228,6 @@
       if(!state.monitorSelected||!state.monitorData.some(d=>String(d.manifest.id)===String(state.monitorSelected)))state.monitorSelected=state.monitorData.find(d=>active.some(m=>m.id===d.manifest.id))?.manifest.id||null;
       applyMonitorFilters();renderMonitorCentralUpdate();
     }finally{state.monitorBusy=false;if(state.monitorRefreshQueued){state.monitorRefreshQueued=false;setTimeout(()=>loadMonitoring().catch(showError),250);}}
-  };
-  const manageConversation=async(manifestId)=>{
-    const list=await invoke({action:'list-messages',manifest_id:manifestId});const msgs=list.messages||[];const current=legacy.perfil?.user_id;const unread=msgs.filter(m=>m.recipient_user_id===current&&!m.read_at);
-    for(const m of unread)await invoke({action:'read-message',manifest_id:manifestId,message_id:m.id});
-    const display=msgs.slice(-20).map(m=>`${m.sender_user_id===current?'Você':'Outra parte'} · ${fmt(m.created_at)}${m.read_at?' · lida':''}\n${m.body}`).join('\n\n')||'Ainda não há mensagens nesta viagem.';
-    alert(display);
-    if(!confirm('Enviar uma resposta? Confirme somente se estiver parado em local seguro.'))return;
-    const body=prompt('Mensagem para esta viagem (máximo 1.000 caracteres):');if(body===null||!body.trim())return;
-    await invoke({action:'send-message',manifest_id:manifestId,body:body.trim(),safe_to_message:true});
-    alert('Mensagem enviada. A entrega depende de conexão e notificações ativas no dispositivo.');
   };
   const refreshSelectedMonitorGps=async()=>{
     const page=document.getElementById('gdMonitor');if(legacy.perfil?.perfil!=='admin'||state.monitorBusy||document.visibilityState!=='visible'||!page||page.classList.contains('hidden'))return;

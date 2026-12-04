@@ -72,3 +72,26 @@
 .gd-monitor-vehicle{display:grid;place-items:center;width:40px;height:40px;border:2px solid #fff;border-radius:50%;color:#fff;box-shadow:0 2px 8px #0007}
 .gd-monitor-vehicle.green{background:#16824b}.gd-monitor-vehicle.yellow{background:#d68b00}.gd-monitor-vehicle.red{background:#d72d2d}
 .gd-monitor-vehicle svg{width:27px;height:27px;fill:currentColor}
+
+/* Conversa vinculada ao manifesto: badge, toast breve e painel dockado sem ocultar o mapa. */
+.gd-unread-badge{display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 5px;border:2px solid #fff;border-radius:999px;background:#d92727;color:#fff;font-size:10px;font-weight:900;line-height:1;vertical-align:top;box-shadow:0 1px 4px #0004}
+.gd-unread-badge[hidden]{display:none!important}
+button[data-gd-driver-message],button[data-gd-monitor-message],#gdNavMessages{position:relative}
+#gdNavMessages .gd-unread-badge{position:absolute;top:-6px;right:-7px}
+.gd-message-toast{top:calc(10px + env(safe-area-inset-top,0px));bottom:auto;left:auto;right:12px;max-width:min(460px,calc(100vw - 24px));font-weight:700}
+.gd-message-toast[data-navigation="true"]{top:calc(64px + env(safe-area-inset-top,0px));max-width:min(340px,calc(100vw - 24px));padding:9px 11px;font-size:12px}
+.gd-conversation-panel{position:fixed;z-index:10030;right:16px;bottom:16px;top:auto;width:min(440px,calc(100vw - 32px));height:min(78dvh,900px);display:flex;flex-direction:column;overflow:hidden;border:1px solid #cdd4dc;border-radius:16px;background:#fff;color:#172033;box-shadow:0 18px 60px #06121f55}
+.gd-conversation-panel[hidden]{display:none!important}
+.gd-conversation-header{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:58px;padding:10px 13px;background:#111820;color:#fff}
+.gd-conversation-header>div{min-width:0}.gd-conversation-header b,.gd-conversation-header small{display:block;overflow-wrap:anywhere}.gd-conversation-header small{margin-top:2px;color:#bec8d3;font-size:11px}
+.gd-conversation-safety{flex:0 0 auto;padding:9px 12px;border-bottom:1px solid #ecd8b3;background:#fff7e8;color:#68400a;font-size:12px;line-height:1.4}.gd-conversation-safety p{margin:3px 0}.gd-conversation-safety .gd-check{margin:5px 0 0;font-size:12px}
+.gd-conversation-messages{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:12px;background:#f2f5f7;overscroll-behavior:contain}
+.gd-message-bubble{width:fit-content;max-width:91%;padding:9px 11px;border:1px solid #e1e6ea;border-radius:12px;background:#fff;box-shadow:0 1px 2px #0000000a;overflow-wrap:anywhere;white-space:pre-wrap}.gd-message-bubble.incoming{align-self:flex-start;border-top-left-radius:4px}.gd-message-bubble.outgoing{align-self:flex-end;border-color:#c9e4d0;border-top-right-radius:4px;background:#e9f7ed}.gd-message-bubble>b{display:block;margin-bottom:3px;font-size:11px;color:#80500e}.gd-message-bubble>p{margin:0 0 5px;line-height:1.45}.gd-message-bubble>time,.gd-message-stages{display:block;color:#697582;font-size:10px;line-height:1.35}.gd-message-stages{margin-top:3px}
+.gd-conversation-form{flex:0 0 auto;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:9px;border-top:1px solid #dce2e7;background:#fff}.gd-conversation-form textarea{min-width:0;min-height:50px;max-height:120px;resize:vertical;font-size:14px}.gd-conversation-form .btn{align-self:end;min-height:44px;padding:9px 13px}.gd-conversation-form p{grid-column:1/-1;min-height:15px;margin:0;color:#5c6874;font-size:11px}.gd-sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:700px){.gd-conversation-panel{right:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));width:min(480px,calc(100vw - 16px));height:min(58dvh,620px);border-radius:14px}.gd-conversation-header{min-height:50px}.gd-conversation-messages{padding:9px}.gd-conversation-form{padding:7px}.gd-message-bubble{max-width:95%}}
+@media(prefers-reduced-motion:reduce){.gd-conversation-panel,.gd-message-toast{scroll-behavior:auto;transition:none}}
+
+/* A Torre reserva uma coluna para a conversa; o mapa permanece totalmente visível. */
+#gdMonitor .gd-monitor-grid.gd-monitor-grid-conversation{grid-template-columns:minmax(260px,310px) minmax(320px,1fr) minmax(320px,380px)}
+#gdMonitor .gd-monitor-grid .gd-monitor-conversation-panel{position:sticky;top:10px;right:auto;bottom:auto;grid-column:3;grid-row:1;width:100%;height:min(72vh,820px);min-height:440px;max-height:calc(100dvh - 20px);border-radius:12px}
+@media(max-width:1000px){#gdMonitor .gd-monitor-grid.gd-monitor-grid-conversation{grid-template-columns:minmax(0,1fr)}#gdMonitor .gd-monitor-grid .gd-monitor-conversation-panel{position:static;grid-column:1;grid-row:auto;height:min(58vh,620px);min-height:320px;max-height:none}}

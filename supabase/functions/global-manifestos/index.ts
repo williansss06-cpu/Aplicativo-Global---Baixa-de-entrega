@@ -557,31 +557,107 @@ Deno.serve(async (req: Request) => {
     const body = await jsonBody(req);
     const op = String(body.action || "");
 
-    if (op === "list-messages" || op === "send-message" || op === "read-message") {
+    if (op === "list-unread-messages") {
+      const isAdmin = profile.perfil === "admin";
+      const manifestRows: any[] = [];
+      for (let offset = 0; offset < 100_000; ) {
+        let query = db.from("global_manifestos").select("id,motorista_id,criado_por")
+          .in("status", ["released", "in_progress", "completed"])
+          .order("criado_em", { ascending: false }).range(offset, offset + 499);
+        if (!isAdmin) query = query.eq("motorista_id", user.id);
+        const { data, error } = await query;
+        if (error) throw Object.assign(new Error("Não foi possível recuperar as conversas pendentes"), { status: 500 });
+        const batch = data || [];
+        manifestRows.push(...batch);
+        if (batch.length < 500) break;
+        offset += batch.length;
+      }
+      const manifests = new Map(manifestRows.map((row: any) => [String(row.id), row]));
+      const manifestIds = [...manifests.keys()];
+      const pendingRows: any[] = [];
+      for (let start = 0; start < manifestIds.length; start += 100) {
+        const ids = manifestIds.slice(start, start + 100);
+        for (let offset = 0; offset < 100_000; ) {
+          const { data, error } = await db.from("global_manifesto_mensagens")
+            .select("id,manifesto_id,sender_user_id,recipient_user_id,created_at,received_at,read_at")
+            .in("manifesto_id", ids).is("read_at", null)
+            .order("created_at", { ascending: true }).order("id", { ascending: true })
+            .range(offset, offset + 499);
+          if (error) throw Object.assign(new Error("Não foi possível recuperar as mensagens não lidas"), { status: 500 });
+          const batch = data || [];
+          pendingRows.push(...batch);
+          if (batch.length < 500) break;
+          offset += batch.length;
+        }
+      }
+      const messages = pendingRows.filter((message: any) => {
+        const manifest: any = manifests.get(String(message.manifesto_id));
+        if (!manifest) return false;
+        return isAdmin
+          ? message.recipient_user_id === user.id || message.sender_user_id === manifest.motorista_id
+          : message.recipient_user_id === user.id;
+      });
+      const receiptIds = messages.filter((message: any) => !message.received_at && (
+        message.recipient_user_id === user.id || (isAdmin && message.sender_user_id === manifests.get(String(message.manifesto_id))?.motorista_id)
+      )).map((message: any) => message.id);
+      const receivedAt = new Date().toISOString();
+      for (let start = 0; start < receiptIds.length; start += 200) {
+        const { error } = await db.from("global_manifesto_mensagens").update({ received_at: receivedAt })
+          .in("id", receiptIds.slice(start, start + 200)).is("received_at", null);
+        if (error) throw Object.assign(new Error("Não foi possível confirmar o recebimento das mensagens"), { status: 409 });
+      }
+      return response(req, { messages: messages.map((message: any) => receiptIds.includes(message.id) ? { ...message, received_at: receivedAt } : message) });
+    }
+
+    if (op === "list-messages" || op === "send-message" || op === "receive-message" || op === "read-message") {
       const manifest = await authorizeManifest(db, profile, String(body.manifest_id || ""));
       const assignedDriver = String(manifest.motorista_id || "");
       const isAssignedDriver = profile.perfil === "motorista" && user.id === assignedDriver;
       if (profile.perfil !== "admin" && !isAssignedDriver) throw Object.assign(new Error("Acesso à conversa não autorizado"), { status: 404 });
       if (op === "list-messages") {
-        const { data, error } = await db.from("global_manifesto_mensagens").select("id,manifesto_id,sender_user_id,recipient_user_id,body,created_at,read_at").eq("manifesto_id",manifest.id).order("created_at",{ascending:true}).limit(500);
+        const limit = Math.min(500, Math.max(1, Number.isInteger(Number(body.limit)) ? Number(body.limit) : 500));
+        const offset = Math.min(100_000, Math.max(0, Number.isInteger(Number(body.offset)) ? Number(body.offset) : 0));
+        const { data, error } = await db.from("global_manifesto_mensagens")
+          .select("id,manifesto_id,sender_user_id,recipient_user_id,body,created_at,received_at,read_at")
+          .eq("manifesto_id", manifest.id).order("created_at", { ascending: true }).order("id", { ascending: true })
+          .range(offset, offset + limit - 1);
         if (error) throw Object.assign(new Error("Não foi possível carregar as mensagens"),{status:500});
-        return response(req,{messages:data||[]});
+        return response(req,{messages:data||[],has_more:(data||[]).length===limit,next_offset:offset+limit});
+      }
+      if (op === "receive-message") {
+        if (!uuid(body.message_id)) throw Object.assign(new Error("Mensagem inválida"), { status: 400 });
+        const { data: message, error: lookupError } = await db.from("global_manifesto_mensagens")
+          .select("id,sender_user_id,recipient_user_id,received_at").eq("id", body.message_id).eq("manifesto_id", manifest.id).maybeSingle();
+        if (lookupError || !message) throw Object.assign(new Error("Mensagem não encontrada"), { status: 404 });
+        const isCentralReceipt = profile.perfil === "admin" && message.sender_user_id === assignedDriver && message.recipient_user_id === String(manifest.criado_por || "");
+        if (message.recipient_user_id !== user.id && !isCentralReceipt) throw Object.assign(new Error("Acesso à mensagem não autorizado"), { status: 404 });
+        if (message.received_at) return response(req, { ok: true, received: message });
+        const receivedAt = new Date().toISOString();
+        const { data, error } = await db.from("global_manifesto_mensagens").update({ received_at: receivedAt })
+          .eq("id", message.id).eq("manifesto_id", manifest.id).is("received_at", null)
+          .select("id,received_at").maybeSingle();
+        if (error) throw Object.assign(new Error("Não foi possível confirmar o recebimento"), { status: 409 });
+        return response(req, { ok: true, received: data || { id: message.id, received_at: receivedAt } });
       }
       if (op === "read-message") {
         if (!uuid(body.message_id)) throw Object.assign(new Error("Mensagem inválida"),{status:400});
-        const {data,error}=await db.from("global_manifesto_mensagens").update({read_at:new Date().toISOString()}).eq("id",body.message_id).eq("manifesto_id",manifest.id).eq("recipient_user_id",user.id).is("read_at",null).select("id,read_at").maybeSingle();
+        let query = db.from("global_manifesto_mensagens").update({ read_at: new Date().toISOString() })
+          .eq("id", body.message_id).eq("manifesto_id", manifest.id).is("read_at", null);
+        if (isAssignedDriver) query = query.eq("recipient_user_id", user.id);
+        else query = query.eq("sender_user_id", assignedDriver).eq("recipient_user_id", String(manifest.criado_por || ""));
+        const {data,error}=await query.select("id,read_at").maybeSingle();
         if(error)throw Object.assign(new Error("Não foi possível confirmar a leitura"),{status:409});
         return response(req,{ok:true,read:data||null});
       }
       const text=String(body.body||"").trim();
       if(text.length<1||text.length>1000)throw Object.assign(new Error("A mensagem deve ter de 1 a 1.000 caracteres"),{status:400});
-      if(body.safe_to_message!==true)throw Object.assign(new Error("Confirme que está parado em local seguro antes de enviar"),{status:400});
-      if(isAssignedDriver&&manifest.status!=="in_progress")throw Object.assign(new Error("O motorista só pode responder durante uma viagem ativa"),{status:409});
+      if (isAssignedDriver && body.safe_to_message !== true) throw Object.assign(new Error("Confirme que está parado em local seguro antes de enviar"), { status: 400 });
+      if (isAssignedDriver && manifest.status !== "in_progress") throw Object.assign(new Error("O motorista só pode responder durante uma viagem ativa"), { status: 409 });
       let recipient: string;
       if(isAssignedDriver) recipient=String(manifest.criado_por||"");
       else recipient=assignedDriver;
       if(!uuid(recipient))throw Object.assign(new Error("Destinatário da conversa indisponível"),{status:409});
-      const {data,error}=await db.from("global_manifesto_mensagens").insert({manifesto_id:manifest.id,sender_user_id:user.id,recipient_user_id:recipient,body:text}).select("id,manifesto_id,sender_user_id,recipient_user_id,body,created_at,read_at").single();
+      const {data,error}=await db.from("global_manifesto_mensagens").insert({manifesto_id:manifest.id,sender_user_id:user.id,recipient_user_id:recipient,body:text}).select("id,manifesto_id,sender_user_id,recipient_user_id,body,created_at,received_at,read_at").single();
       if(error)throw Object.assign(new Error("A mensagem não pôde ser enviada"),{status:409});
       return response(req,{ok:true,message:data});
     }
