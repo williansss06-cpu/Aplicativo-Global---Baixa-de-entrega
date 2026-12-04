@@ -112,24 +112,27 @@ body.sig-open{overflow:hidden;touch-action:none}
 @media(max-width:700px){.proof-grid,.proof-info{grid-template-columns:1fr}.proof-dialog{padding:12px}}
 
 
-/* Download do aplicativo piloto — bloco independente do formulário de login. */
-.native-download{margin-top:16px;padding:14px;border:1px solid #394149;border-radius:13px;background:#171c21;color:#f7f8fa;text-align:left}
-.native-download .download-kicker{color:#ffb15c;font-size:10px;font-weight:800;letter-spacing:.11em;text-transform:uppercase}
-.native-download h2{font-size:16px;line-height:1.25;margin:4px 0 3px;color:#fff}
-.native-download .download-meta{font-size:12px;color:#b8c0c8;margin:0 0 10px}
-.native-download .download-detected{font-size:12px;color:#e3e7eb;margin:0 0 10px}
-.native-download .download-actions{display:grid;gap:8px}
-.native-download #androidDownload{display:flex;align-items:center;justify-content:center;min-height:46px;text-decoration:none;background:#f58220;color:#fff;border-radius:9px;padding:11px 14px;font-weight:800;text-align:center}
-.native-download #androidDownload:focus-visible,.native-download #iphoneDownload:focus-visible{outline:3px solid #ffd39f;outline-offset:2px}
-.native-download[data-device="android"] #androidDownload{box-shadow:0 0 0 2px #ffd39f}
-.native-download #iphoneDownload{min-height:42px;border:1px solid #48515a;border-radius:9px;background:#242a30;color:#c0c7ce;font-weight:700;cursor:not-allowed;opacity:1}
-.native-download .download-version-state{font-size:12px;line-height:1.45;color:#cbd2d9;margin:10px 0 0}
-.native-download .download-version-state.is-outdated{padding:9px 10px;border-radius:8px;background:#4a2b15;color:#ffe1c2;font-weight:700}
-.native-download .download-version-state.is-current{color:#b9efce}
-.native-download details{margin-top:10px;border-top:1px solid #394149;padding-top:9px;font-size:12px;color:#e3e7eb}
+/* Download do aplicativo piloto — informações compactas; instalação sob demanda. */
+.native-download{margin-top:12px;padding:12px;border:1px solid #394149;border-radius:13px;background:#171c21;color:#f7f8fa;text-align:left}
+.native-download .download-kicker{color:#ffb15c;font-size:10px;font-weight:800;letter-spacing:.1em;text-transform:uppercase}
+.native-download h2{font-size:16px;line-height:1.2;margin:3px 0 4px;color:#fff}
+.native-download .download-meta{display:flex;flex-wrap:wrap;gap:3px 8px;font-size:11px;color:#b8c0c8;margin:0 0 7px}
+.native-download .download-detected{font-size:11px;color:#e3e7eb;margin:0 0 8px}
+.native-download[data-device="other"] .download-detected{display:none}
+.native-download .download-actions{display:grid;gap:7px}
+.native-download #androidDownload,.native-download #iphoneDownload{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:46px;border-radius:9px;padding:8px 12px;text-align:center;font-weight:800}
+.native-download #androidDownload{text-decoration:none;background:#188038;color:#fff}
+.native-download .download-actions small{font-size:10px;font-weight:500;line-height:1.2;opacity:.88}
+.native-download #androidDownload:focus-visible,.native-download #iphoneDownload:focus-visible{outline:3px solid #b8e0c3;outline-offset:2px}
+.native-download[data-device="android"] #androidDownload{box-shadow:0 0 0 2px #b8e0c3}
+.native-download #iphoneDownload{border:1px solid #48515a;background:#101316;color:#c0c7ce;cursor:not-allowed;opacity:1}
+.native-download .download-version-state{display:none;font-size:11px;line-height:1.3;color:#ffe1c2;margin:7px 0 0}
+.native-download .download-version-state[hidden]{display:none!important}
+.native-download .download-version-state.is-outdated{display:block;padding:7px 9px;border-radius:8px;background:#4a2b15;font-weight:700}
+.native-download details{margin-top:8px;border-top:1px solid #394149;padding-top:8px;font-size:11px;color:#e3e7eb}
 .native-download summary{cursor:pointer;font-weight:700}
-.native-download ol{padding-left:20px;margin:8px 0 0;line-height:1.5}
-.native-download .pilot-note{font-size:11px;line-height:1.4;color:#adb6bf;margin:10px 0 0}
+.native-download ol{padding-left:18px;margin:6px 0 0;line-height:1.4}
+.native-download .pilot-note{font-size:10px;line-height:1.3;color:#adb6bf;margin:7px 0 0}
 
 </style>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
@@ -155,24 +158,24 @@ body.nav-screen{overflow:hidden!important}
   <button class="btn orange full" style="margin-top:18px" onclick="entrar()">Entrar</button>
   <div id="loginStatus" class="status" style="background:#20252a;color:#bbb">Use um usuário criado no Supabase Auth.</div>
   <section id="nativeDownloadCard" class="native-download" data-device="other" aria-labelledby="nativeDownloadTitle">
-   <div class="download-kicker">Aplicativo nativo · versão piloto</div>
+   <div class="download-kicker">Versão piloto</div>
    <h2 id="nativeDownloadTitle">Global Driver</h2>
-   <p class="download-meta"><strong id="nativeDownloadVersion">Versão 1.0 (piloto)</strong><br><span id="nativeDownloadDate">Atualizado em 04/12/2026</span></p>
-   <p id="nativeDownloadDetected" class="download-detected" aria-live="polite">Identificando o sistema do dispositivo…</p>
+   <p class="download-meta"><strong id="nativeDownloadVersion">Piloto · v1.0</strong><span id="nativeDownloadDate">Atualizado 04/12/2026</span></p>
+   <p id="nativeDownloadDetected" class="download-detected" aria-live="polite">Detectando aparelho…</p>
    <div class="download-actions">
-    <a id="androidDownload" href="https://github.com/williansss06-cpu/Aplicativo-Global---Baixa-de-entrega/releases/latest/download/global-driver-android.apk">Baixar para Android</a>
-    <button id="iphoneDownload" type="button" disabled aria-disabled="true">Baixar para iPhone — Em breve (TestFlight)</button>
+    <a id="androidDownload" href="https://github.com/williansss06-cpu/Aplicativo-Global---Baixa-de-entrega/releases/latest/download/global-driver-android.apk"><span>Baixar para Android</span><small>Download direto do APK</small></a>
+    <button id="iphoneDownload" type="button" disabled aria-disabled="true"><span>Baixar para iPhone</span><small>Em breve · TestFlight</small></button>
    </div>
-   <p id="nativeAppVersionStatus" class="download-version-state" aria-live="polite">Se você já instalou o app, compare a versão disponível com a versão instalada.</p>
+   <p id="nativeAppVersionStatus" class="download-version-state" aria-live="polite" hidden></p>
    <details>
-    <summary>Como instalar no Android</summary>
+    <summary>Instalação Android</summary>
     <ol>
-     <li>Toque em “Baixar para Android” e aguarde o arquivo terminar de baixar.</li>
-     <li>Abra <strong>global-driver-android.apk</strong>. Se solicitado, permita “Instalar apps desconhecidos” para o navegador ou gerenciador de arquivos.</li>
-     <li>Toque em “Instalar”, abra o Global Driver e entre com sua conta habitual.</li>
+     <li>Baixe e abra o APK.</li>
+     <li>Se solicitado, permita ao navegador instalar apps desconhecidos.</li>
+     <li>Instale o app e entre com sua conta habitual.</li>
     </ol>
+    <p class="pilot-note">APK piloto para Android 7+ (fora da Play Store). Recursos nativos somente para o motorista piloto autorizado.</p>
    </details>
-   <p class="pilot-note">APK de piloto para Android 7.0 ou superior; não distribuído pela Google Play. Os recursos nativos permanecem habilitados no servidor somente para o motorista piloto autorizado.</p>
   </section>
 
  </div>
@@ -766,9 +769,8 @@ window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get m
   const ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const android = /Android/i.test(ua);
   card.dataset.device = android ? 'android' : (ios ? 'ios' : 'other');
-  detected.textContent = android ? 'Android detectado — download direto do APK, sem login no GitHub.' :
-    (ios ? 'iPhone/iPad detectado — a distribuição assinada pelo TestFlight ainda está sendo preparada.' :
-      'Escolha o botão correspondente ao seu aparelho. O download Android é público e direto.');
+  detected.textContent = android ? 'Android detectado' :
+    (ios ? 'iPhone/iPad detectado' : 'Escolha seu aparelho');
 
   const versionParts = (value) => (String(value || '').match(/\d+/g) || []).slice(0, 4).map(Number);
   const compareVersion = (left, right) => {
@@ -782,17 +784,17 @@ window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get m
   const datePtBr = (value) => {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return '04/12/2026';
-    return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long', timeZone: 'America/Sao_Paulo' }).format(date);
+    return new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'America/Sao_Paulo' }).format(date);
   };
   const showInstalledVersion = async (availableVersion, availableBuild) => {
     const capacitor = window.Capacitor;
     if (capacitor?.isNativePlatform?.() !== true) {
-      status.textContent = `Versão disponível: ${availableVersion} (build ${availableBuild}). Neste navegador não é possível ler a versão de um app instalado; em Android, confira em Configurações › Aplicativos › Global Driver.`;
+      status.hidden = true;
       return;
     }
     const appPlugin = capacitor?.Plugins?.App;
     if (typeof appPlugin?.getInfo !== 'function') {
-      status.textContent = `Versão disponível: ${availableVersion} (build ${availableBuild}). Não foi possível ler a versão instalada neste app.`;
+      status.hidden = true;
       return;
     }
     try {
@@ -801,14 +803,14 @@ window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get m
       const installedBuild = Number(info?.build || 0);
       const outdated = compareVersion(installedVersion, availableVersion) < 0 || installedBuild < availableBuild;
       if (outdated) {
+        status.hidden = false;
         status.classList.add('is-outdated');
-        status.textContent = `Aplicativo desatualizado: instalado ${installedVersion} (build ${installedBuild}); disponível ${availableVersion} (build ${availableBuild}). Baixe a versão atual acima.`;
+        status.textContent = `Atualização disponível · v${availableVersion}`;
       } else {
-        status.classList.add('is-current');
-        status.textContent = `Aplicativo atualizado: ${installedVersion} (build ${installedBuild}).`;
+        status.hidden = true;
       }
     } catch (_) {
-      status.textContent = `Versão disponível: ${availableVersion} (build ${availableBuild}). Não foi possível consultar a versão instalada.`;
+      status.hidden = true;
     }
   };
 
@@ -820,8 +822,8 @@ window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get m
     const body = String(release.body || '');
     const buildMatch = body.match(/versionCode\s*[:=]?\s*(\d+)/i);
     const build = buildMatch ? Number(buildMatch[1]) : fallbackBuild;
-    versionLabel.textContent = `Versão ${version} (piloto)`;
-    dateLabel.textContent = `Atualizado em ${datePtBr(release.published_at)}`;
+    versionLabel.textContent = `Piloto · v${version}`;
+    dateLabel.textContent = `Atualizado ${datePtBr(release.published_at)}`;
     await showInstalledVersion(version, build);
   };
 
