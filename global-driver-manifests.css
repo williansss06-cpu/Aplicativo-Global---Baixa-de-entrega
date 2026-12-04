@@ -22,6 +22,7 @@
 @media(max-width:600px){.gd-manifestDriver{padding:12px}.gd-manifestDriver h2{font-size:1.15rem}.gd-trip-stats{gap:6px}.gd-trip-stats>div{min-width:0;padding:8px}.gd-trip-stops>li{padding:8px}.gd-trip-invoice{align-items:flex-start;flex-direction:column}.gd-trip-actions{flex-direction:column}.gd-trip-actions>button{width:100%;min-height:48px}.gd-standalone-card{padding:11px}#gdTripRouteControls{flex-direction:column;align-items:stretch}#gdTripRouteControls .btn{width:100%;min-height:48px}}
 
 #rotaIntegrada.nav-expand #gdTripRouteNotes{flex:none;max-height:min(22vh,180px);overflow:auto;margin:4px 8px;padding:8px 10px;font-size:12px;line-height:1.4}#rotaIntegrada.nav-expand #gdTripRouteControls{flex:none;margin:2px 8px;padding:4px 0}#rotaIntegrada.nav-expand #gdTripRouteControls .gd-muted{font-size:11px}
+#gdReorderModal{z-index:2147483001}
 .gd-trip-route-summary{display:none}.gd-trip-route-summary:not(:empty){font-weight:800;line-height:1.3;overflow-wrap:anywhere;background:#fff3d1;color:#563400;border-left:4px solid #f58220;padding:9px 10px;margin:0 0 7px;border-radius:7px}.driver-mode #rotaIntegrada.nav-expand #gdTripRouteSummary{display:block;flex:none;margin:4px 8px 0;font-size:13px}
 /* Mobile navigation: map-first, compact and scroll-free. */
 #rotaIntegrada.nav-expand.gd-navigation-page{height:var(--nav-height,100dvh)!important;max-height:var(--nav-height,100dvh)!important;overflow:hidden!important;background:#111c2b!important}
