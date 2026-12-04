@@ -7,6 +7,13 @@
 
   const fold = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
   const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  function manifestRouteLocation(invoice, stop) {
+    const manifestStop = stop && typeof stop === 'object' ? stop : null;
+    const address = manifestStop ? (manifestStop.address ?? manifestStop.endereco) : (invoice?.address ?? invoice?.endereco);
+    const city = manifestStop ? (manifestStop.city ?? manifestStop.cidade) : (invoice?.city ?? invoice?.cidade);
+    const state = manifestStop ? (manifestStop.state ?? manifestStop.uf) : (invoice?.state ?? invoice?.uf);
+    return { address: clean(address), city: clean(city), state: clean(state).toUpperCase() };
+  }
   const preserveLines = (value) => String(value || '').replace(/\r\n?/g, '\n').split('\n').map((line) => line.replace(/[\t ]+/g, ' ').trim()).join('\n').trim();
   const pad = (n) => String(n).padStart(2, '0');
 
@@ -858,5 +865,5 @@
     return scope === 'manifesto';
   }
 
-  return Object.freeze({ fold, clean, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid });
+  return Object.freeze({ fold, clean, manifestRouteLocation, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid });
 });

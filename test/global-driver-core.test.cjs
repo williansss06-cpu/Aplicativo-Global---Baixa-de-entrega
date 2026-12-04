@@ -189,6 +189,22 @@ test('extrai somente NFs precedidas por rótulo explícito', () => {
   assert.deepEqual(core.findExplicitInvoiceNumbers('MANIFESTO 77991; NF 9001001; NF Nº 9001002; 123 KM'), ['9001001', '9001002']);
 });
 
+test('endereço da parada no manifesto prevalece sobre o endereço individual da NF', () => {
+  const invoice = { address: 'ENDEREÇO CADASTRAL DA NF', city: 'Santos', state: 'RJ' };
+  const stop = { endereco: 'AVENIDA NOSSA SENHORA DO SABARÁ, 209 - GOODSTORAGE - VILA SOFIA', cidade: 'São Paulo', uf: 'sp' };
+  assert.deepEqual(core.manifestRouteLocation(invoice, stop), {
+    address: 'AVENIDA NOSSA SENHORA DO SABARÁ, 209 - GOODSTORAGE - VILA SOFIA', city: 'São Paulo', state: 'SP'
+  });
+  assert.deepEqual(core.manifestRouteLocation(invoice, { endereco: '', cidade: '', uf: '' }), { address: '', city: '', state: '' });
+  assert.deepEqual(core.manifestRouteLocation(invoice, null), { address: 'ENDEREÇO CADASTRAL DA NF', city: 'Santos', state: 'RJ' });
+});
+
+test('ao recarregar o manifesto, o editor usa a parada vinculada à NF como localização', () => {
+  const editor = fs.readFileSync(path.join(__dirname, '..', 'global-driver-manifests.js'), 'utf8');
+  assert.match(editor, /core\.manifestRouteLocation\(i,stops\.get\(i\.parada_id\)\)/);
+  assert.match(editor, /address:location\.address,city:location\.city,state:location\.state/);
+});
+
 test('extrai campos por coluna, separa cidade/endereço e confere os totais impressos', () => {
   const row = (y, values) => ({ y, text: values.map(([, text]) => text).join(' '), items: values.map(([x, text]) => ({ x, text })) });
   const lines = [
