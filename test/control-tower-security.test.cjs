@@ -5,7 +5,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const edge = fs.readFileSync(path.join(root, 'supabase/functions/global-manifestos/index.ts'), 'utf8');
 const originalMigration = fs.readFileSync(path.join(root, 'supabase/migrations/20261204015327_global_driver_control_tower_messages.sql'), 'utf8');
-const receiptMigration = fs.readFileSync(path.join(root, 'supabase/migrations/20261204031900_global_driver_message_receipts_and_admin_realtime.sql'), 'utf8');
+const receiptMigration = fs.readFileSync(path.join(root, 'supabase/migrations/20261204033123_global_driver_message_receipts_and_admin_realtime.sql'), 'utf8');
 const ui = fs.readFileSync(path.join(root, 'global-driver-manifests.js'), 'utf8');
 
 test('mensagens são vinculadas ao manifesto e validam a identidade do motorista atribuído', () => {
@@ -59,10 +59,20 @@ test('badges, atalho em tela cheia e painel lateral acessível ficam no CSS/inte
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(root, 'global-driver-manifests.css'), 'utf8');
   assert.match(html, /id="gdNavMessages"/);
-  assert.match(html, /global-driver-manifests\.js\?v=messages-fix-20261204/);
+  assert.match(html, /global-driver-manifests\.js\?v=messages-map-alert-20261204/);
   assert.match(css, /\.gd-conversation-panel/);
   assert.match(css, /\.gd-unread-badge/);
   assert.match(css, /\.gd-message-toast\[data-navigation="true"\]/);
+});
+
+test('alerta de nova mensagem continua sobre o mapa em tela cheia e orienta o motorista a parar', () => {
+  const css = fs.readFileSync(path.join(root, 'global-driver-manifests.css'), 'utf8');
+  assert.match(ui, /Você tem uma nova mensagem/);
+  assert.match(ui, /Consulte quando estiver parado em local seguro/);
+  assert.match(ui, /document\.fullscreenElement/);
+  assert.match(ui, /toastHost\.append\(toast\)/);
+  assert.match(css, /#rotaIntegrada\.nav-expand>\.gd-message-toast\[data-navigation="true"\]/);
+  assert.match(css, /:fullscreen>\.gd-message-toast\[data-navigation="true"\]/);
 });
 
 test('timeline da torre usa apenas registros existentes e previsões dependem de rota ativa não provisória', () => {

@@ -856,10 +856,16 @@
     try{if(document.visibilityState==='visible'&&typeof navigator!=='undefined'&&typeof navigator.vibrate==='function')navigator.vibrate([80,45,80]);}catch(_){}
   };
   const showMessageToast=(manifestId,{canOpen=true}={})=>{
+    const nav=document.getElementById('rotaIntegrada'),fullscreenRoot=document.fullscreenElement;
+    const fullscreenContainsNavigation=!!(fullscreenRoot&&nav&&(fullscreenRoot===nav||fullscreenRoot.contains(nav)));
+    const inNavigation=!!nav&&(nav.classList.contains('nav-expand')||fullscreenRoot===nav||!!(fullscreenRoot&&fullscreenRoot.contains(nav))||!!(fullscreenRoot&&nav.contains(fullscreenRoot)));
+    const toastHost=fullscreenContainsNavigation?fullscreenRoot:inNavigation&&nav?nav:fullscreenRoot||document.body;
     let toast=document.getElementById('gdMessageToast');
-    if(!toast){toast=document.createElement('div');toast.id='gdMessageToast';toast.className='gd-message-toast';toast.setAttribute('role','status');toast.setAttribute('aria-live','polite');document.body.append(toast);}
-    toast.replaceChildren();const text=document.createElement('span');text.textContent=legacy.perfil?.perfil==='motorista'?'Nova mensagem. Pare em local seguro para consultar.':'Nova resposta do motorista.';toast.append(text);
-    const nav=document.getElementById('rotaIntegrada'),inNavigation=!!nav?.classList.contains('nav-expand');toast.dataset.navigation=inNavigation?'true':'false';
+    if(!toast){toast=document.createElement('div');toast.id='gdMessageToast';toast.className='gd-message-toast';toast.setAttribute('role','status');toast.setAttribute('aria-live','polite');}
+    if(toast.parentElement!==toastHost)toastHost.append(toast);
+    toast.replaceChildren();const copy=document.createElement('span');copy.className='gd-message-toast-copy';const title=document.createElement('strong');title.textContent=legacy.perfil?.perfil==='motorista'?'Você tem uma nova mensagem':'Nova resposta do motorista.';copy.append(title);
+    if(legacy.perfil?.perfil==='motorista'){const hint=document.createElement('span');hint.textContent='Consulte quando estiver parado em local seguro.';copy.append(hint);}toast.append(copy);
+    toast.dataset.navigation=inNavigation?'true':'false';
     if(canOpen&&!inNavigation){const button=document.createElement('button');button.type='button';button.className='gd-smallbtn';button.textContent='Abrir conversa';button.addEventListener('click',()=>manageConversation(manifestId).catch((error)=>{const status=document.getElementById('gdConversationStatus');if(status)status.textContent=error.message;}));toast.append(button);}
     toast.hidden=false;clearTimeout(state.messageToastTimer);state.messageToastTimer=setTimeout(()=>{toast.hidden=true;},7000);
   };
