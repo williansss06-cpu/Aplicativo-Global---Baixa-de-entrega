@@ -110,6 +110,12 @@ test('Android e iOS mantêm itens sem ACK, e Android declara serviço foreground
   assert.match(read('mobile/plugins/global-driver-background/android/src/main/AndroidManifest.xml'), /android:foregroundServiceType="location"/);
 });
 
+test('Android trata a parada remota somente pelo fluxo de confirmação implementado', () => {
+  assert.doesNotMatch(android, /stopTracking\s*\(/);
+  assert.match(android, /if \(shouldStop\) handler\.post\(this::acceptServerStop\)/);
+  assert.match(android, /private void acceptServerStop\(\)/);
+});
+
 test('documentação não confunde registro de token push com envio APNs/FCM operacional', () => {
   assert.match(lifecycle, /register-push-token/);
   assert.match(docs, /envio de notificações APNs\/FCM pelo backend ainda não está implementado\/configurado/);

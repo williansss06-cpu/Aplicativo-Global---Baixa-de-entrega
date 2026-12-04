@@ -268,7 +268,6 @@ public final class GlobalDriverLocationService extends Service {
                     }
                     shouldStop = shouldStop || response.optBoolean("stop_tracking", false);
                 }
-                if (shouldStop) handler.post(() -> stopTracking(true));
             } catch (Exception error) {
                 Log.w(TAG, "Sincronização falhou; itens permanecem na fila até confirmação", error);
             } finally {
