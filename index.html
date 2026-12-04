@@ -111,6 +111,26 @@ body.sig-open{overflow:hidden;touch-action:none}
 .proof-info small{display:block;color:#667085}.proof-info b{display:block;margin-top:3px;word-break:break-word}
 @media(max-width:700px){.proof-grid,.proof-info{grid-template-columns:1fr}.proof-dialog{padding:12px}}
 
+
+/* Download do aplicativo piloto — bloco independente do formulário de login. */
+.native-download{margin-top:16px;padding:14px;border:1px solid #394149;border-radius:13px;background:#171c21;color:#f7f8fa;text-align:left}
+.native-download .download-kicker{color:#ffb15c;font-size:10px;font-weight:800;letter-spacing:.11em;text-transform:uppercase}
+.native-download h2{font-size:16px;line-height:1.25;margin:4px 0 3px;color:#fff}
+.native-download .download-meta{font-size:12px;color:#b8c0c8;margin:0 0 10px}
+.native-download .download-detected{font-size:12px;color:#e3e7eb;margin:0 0 10px}
+.native-download .download-actions{display:grid;gap:8px}
+.native-download #androidDownload{display:flex;align-items:center;justify-content:center;min-height:46px;text-decoration:none;background:#f58220;color:#fff;border-radius:9px;padding:11px 14px;font-weight:800;text-align:center}
+.native-download #androidDownload:focus-visible,.native-download #iphoneDownload:focus-visible{outline:3px solid #ffd39f;outline-offset:2px}
+.native-download[data-device="android"] #androidDownload{box-shadow:0 0 0 2px #ffd39f}
+.native-download #iphoneDownload{min-height:42px;border:1px solid #48515a;border-radius:9px;background:#242a30;color:#c0c7ce;font-weight:700;cursor:not-allowed;opacity:1}
+.native-download .download-version-state{font-size:12px;line-height:1.45;color:#cbd2d9;margin:10px 0 0}
+.native-download .download-version-state.is-outdated{padding:9px 10px;border-radius:8px;background:#4a2b15;color:#ffe1c2;font-weight:700}
+.native-download .download-version-state.is-current{color:#b9efce}
+.native-download details{margin-top:10px;border-top:1px solid #394149;padding-top:9px;font-size:12px;color:#e3e7eb}
+.native-download summary{cursor:pointer;font-weight:700}
+.native-download ol{padding-left:20px;margin:8px 0 0;line-height:1.5}
+.native-download .pilot-note{font-size:11px;line-height:1.4;color:#adb6bf;margin:10px 0 0}
+
 </style>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
@@ -134,6 +154,27 @@ body.nav-screen{overflow:hidden!important}
   <label>Senha</label><input id="loginSenha" type="password" placeholder="••••••••">
   <button class="btn orange full" style="margin-top:18px" onclick="entrar()">Entrar</button>
   <div id="loginStatus" class="status" style="background:#20252a;color:#bbb">Use um usuário criado no Supabase Auth.</div>
+  <section id="nativeDownloadCard" class="native-download" data-device="other" aria-labelledby="nativeDownloadTitle">
+   <div class="download-kicker">Aplicativo nativo · versão piloto</div>
+   <h2 id="nativeDownloadTitle">Global Driver</h2>
+   <p class="download-meta"><strong id="nativeDownloadVersion">Versão 1.0 (piloto)</strong><br><span id="nativeDownloadDate">Atualizado em 04/12/2026</span></p>
+   <p id="nativeDownloadDetected" class="download-detected" aria-live="polite">Identificando o sistema do dispositivo…</p>
+   <div class="download-actions">
+    <a id="androidDownload" href="https://github.com/williansss06-cpu/Aplicativo-Global---Baixa-de-entrega/releases/latest/download/global-driver-android.apk">Baixar para Android</a>
+    <button id="iphoneDownload" type="button" disabled aria-disabled="true">Baixar para iPhone — Em breve (TestFlight)</button>
+   </div>
+   <p id="nativeAppVersionStatus" class="download-version-state" aria-live="polite">Se você já instalou o app, compare a versão disponível com a versão instalada.</p>
+   <details>
+    <summary>Como instalar no Android</summary>
+    <ol>
+     <li>Toque em “Baixar para Android” e aguarde o arquivo terminar de baixar.</li>
+     <li>Abra <strong>global-driver-android.apk</strong>. Se solicitado, permita “Instalar apps desconhecidos” para o navegador ou gerenciador de arquivos.</li>
+     <li>Toque em “Instalar”, abra o Global Driver e entre com sua conta habitual.</li>
+    </ol>
+   </details>
+   <p class="pilot-note">APK de piloto para Android 7.0 ou superior; não distribuído pela Google Play. Os recursos nativos permanecem habilitados no servidor somente para o motorista piloto autorizado.</p>
+  </section>
+
  </div>
 </section>
 
@@ -705,4 +746,91 @@ window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get m
 </script>
 <script src="global-driver-core.js?v=455f59f"></script>
 <script src="global-driver-manifests.js?v=455f59f"></script>
+
+<script>
+(() => {
+  const releaseApi = 'https://api.github.com/repos/williansss06-cpu/Aplicativo-Global---Baixa-de-entrega/releases/latest';
+  const stableApk = 'https://github.com/williansss06-cpu/Aplicativo-Global---Baixa-de-entrega/releases/latest/download/global-driver-android.apk';
+  const fallbackVersion = '1.0';
+  const fallbackBuild = 1;
+  const card = document.getElementById('nativeDownloadCard');
+  const androidLink = document.getElementById('androidDownload');
+  const detected = document.getElementById('nativeDownloadDetected');
+  const versionLabel = document.getElementById('nativeDownloadVersion');
+  const dateLabel = document.getElementById('nativeDownloadDate');
+  const status = document.getElementById('nativeAppVersionStatus');
+  if (!card) return;
+  androidLink.href = stableApk;
+
+  const ua = navigator.userAgent || navigator.vendor || '';
+  const ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const android = /Android/i.test(ua);
+  card.dataset.device = android ? 'android' : (ios ? 'ios' : 'other');
+  detected.textContent = android ? 'Android detectado — download direto do APK, sem login no GitHub.' :
+    (ios ? 'iPhone/iPad detectado — a distribuição assinada pelo TestFlight ainda está sendo preparada.' :
+      'Escolha o botão correspondente ao seu aparelho. O download Android é público e direto.');
+
+  const versionParts = (value) => (String(value || '').match(/\d+/g) || []).slice(0, 4).map(Number);
+  const compareVersion = (left, right) => {
+    const a = versionParts(left), b = versionParts(right);
+    for (let i = 0; i < Math.max(a.length, b.length, 3); i++) {
+      const delta = (a[i] || 0) - (b[i] || 0);
+      if (delta) return delta < 0 ? -1 : 1;
+    }
+    return 0;
+  };
+  const datePtBr = (value) => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '04/12/2026';
+    return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long', timeZone: 'America/Sao_Paulo' }).format(date);
+  };
+  const showInstalledVersion = async (availableVersion, availableBuild) => {
+    const capacitor = window.Capacitor;
+    if (capacitor?.isNativePlatform?.() !== true) {
+      status.textContent = `Versão disponível: ${availableVersion} (build ${availableBuild}). Neste navegador não é possível ler a versão de um app instalado; em Android, confira em Configurações › Aplicativos › Global Driver.`;
+      return;
+    }
+    const appPlugin = capacitor?.Plugins?.App;
+    if (typeof appPlugin?.getInfo !== 'function') {
+      status.textContent = `Versão disponível: ${availableVersion} (build ${availableBuild}). Não foi possível ler a versão instalada neste app.`;
+      return;
+    }
+    try {
+      const info = await appPlugin.getInfo();
+      const installedVersion = String(info?.version || '0');
+      const installedBuild = Number(info?.build || 0);
+      const outdated = compareVersion(installedVersion, availableVersion) < 0 || installedBuild < availableBuild;
+      if (outdated) {
+        status.classList.add('is-outdated');
+        status.textContent = `Aplicativo desatualizado: instalado ${installedVersion} (build ${installedBuild}); disponível ${availableVersion} (build ${availableBuild}). Baixe a versão atual acima.`;
+      } else {
+        status.classList.add('is-current');
+        status.textContent = `Aplicativo atualizado: ${installedVersion} (build ${installedBuild}).`;
+      }
+    } catch (_) {
+      status.textContent = `Versão disponível: ${availableVersion} (build ${availableBuild}). Não foi possível consultar a versão instalada.`;
+    }
+  };
+
+  const applyRelease = async (release) => {
+    const asset = (release?.assets || []).find((item) => item.name === 'global-driver-android.apk');
+    if (!asset) throw new Error('O release não contém o APK esperado.');
+    const tagVersion = String(release.tag_name || '').match(/\d+(?:\.\d+)+/);
+    const version = tagVersion ? tagVersion[0] : fallbackVersion;
+    const body = String(release.body || '');
+    const buildMatch = body.match(/versionCode\s*[:=]?\s*(\d+)/i);
+    const build = buildMatch ? Number(buildMatch[1]) : fallbackBuild;
+    versionLabel.textContent = `Versão ${version} (piloto)`;
+    dateLabel.textContent = `Atualizado em ${datePtBr(release.published_at)}`;
+    await showInstalledVersion(version, build);
+  };
+
+  showInstalledVersion(fallbackVersion, fallbackBuild);
+  fetch(releaseApi, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' })
+    .then((response) => { if (!response.ok) throw new Error(`GitHub Releases HTTP ${response.status}`); return response.json(); })
+    .then(applyRelease)
+    .catch((error) => { console.warn('[Global Driver] Não foi possível atualizar os metadados públicos do APK:', error?.message || error); });
+})();
+</script>
+
 </body></html>
