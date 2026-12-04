@@ -4,30 +4,35 @@
 
 1. Abra a branch `feature/global-driver-native` no GitHub e acesse **Actions → Global Driver Android debug APK**.
 2. Aguarde uma execução verde e baixe o artefato `global-driver-android-debug-<número da execução>`. O artefato contém `app-debug.apk` e fica disponível por 14 dias.
-3. Extraia o ZIP e instale `app-debug.apk` em um aparelho de teste Android 7.0 (API 24) ou superior. Pode-se usar `adb install -r app-debug.apk` ou copiar o APK para o aparelho e abri-lo. Se o Android pedir, permita a instalação de aplicativos para o navegador/gerenciador de arquivos usado. O APK é assinado com a chave de debug do Gradle, não é uma versão Google Play e não deve ser distribuído publicamente.
-4. Confirme que o nome exibido é Global Driver, abra o app e use somente uma conta de homologação e um manifesto de teste. Não use manifesto ou dados de entrega em operação real neste primeiro teste.
+3. Extraia o ZIP e instale `app-debug.apk` em aparelho Android 7.0 (API 24) ou superior. Pode-se usar `adb install -r app-debug.apk` ou copiar o APK para o aparelho e abri-lo. Se solicitado, permita a instalação de aplicativos para o navegador/gerenciador de arquivos usado. É APK debug, não é versão Google Play e não deve ser distribuído publicamente.
+4. O APK mantém a versão web de produção e usa o projeto Supabase existente. Até a migração e as funções nativas serem implantadas, ou até um piloto ser habilitado, o código nativo deve permanecer inativo; os demais recursos web continuam disponíveis.
 
-## Teste operacional de localização
+## Pré-condições do piloto
 
-Antes do teste, o ambiente de homologação precisa ter a migration `20261204050000_global_driver_native_tracking.sql` aplicada e as funções `global-manifestos` e `global-driver-location-ingest` compatíveis implantadas. O endpoint de ingestão precisa de `verify_jwt = false` porque recebe o token opaco da sessão; esse token é validado pelo código da função. `SUPABASE_SERVICE_ROLE_KEY` é segredo server-side da Edge Function e nunca deve ser definido no workflow de APK nem embutido no app.
+- A migration `20261204050000_global_driver_native_tracking.sql` e a Edge Function atualizada `global-manifestos` precisam ser aplicadas ao projeto existente `gdlgceoliupjinkgunxe`. Não criar outro projeto.
+- `global-manifestos` deve manter `verify_jwt=true`. A função separada `global-driver-location-ingest` deve usar `verify_jwt=false` porque recebe um token opaco, validado internamente pelo código.
+- A allowlist começa fechada para todos. A migration só permite no máximo um motorista ativo de cada vez; a alteração é auditada e só pode ser feita por administrador via ação `set-native-tracking-test-driver`. Não selecionar um motorista por ordem ou conveniência.
+- O teste precisa de um manifesto de teste atribuído ao motorista escolhido. Não iniciar, concluir ou alterar manifesto operacional real para homologar. Se não houver um manifesto de teste já disponível, interromper a validação física até que o administrador prepare dados de teste apropriados.
+- `SUPABASE_SERVICE_ROLE_KEY` é segredo server-side das Edge Functions; nunca definir no workflow do APK, no repositório, no dispositivo ou no app.
 
-Com uma conta de motorista de teste e um manifesto ativo atribuído:
+## Teste de localização no Android
 
-1. Entre no app, leia a informação de monitoramento e conceda localização precisa e em segundo plano; permita notificações para a notificação persistente do serviço.
-2. Confirme na Torre de Controle que o motorista aparece e que captura, recebimento e atualização da central têm horários distintos.
-3. Bloqueie a tela por pelo menos 30 minutos e faça uma entrega simulada. Durante o período, abra Waze, Google Maps ou Radarbot sem encerrar o Global Driver. Verifique que o serviço continua ativo e que novas amostras chegam.
-4. Repita um trecho sem internet: confirme a fila local, restabeleça a rede e verifique que as amostras pendentes são sincronizadas e removidas somente após ACK.
-5. Conclua uma parada sem concluir o manifesto: o GPS deve continuar. Após concluir todos os manifestos ativos do motorista, o serviço deve encerrar. Faça também um logout antecipado de teste e confirme o evento na auditoria da Torre.
-6. Valide que permissões negadas, GPS desligado ou perda de sinal são apresentados sem inventar coordenadas. Registre modelo do aparelho, versão Android, horários e resultado.
+Com o piloto habilitado para o motorista escolhido e um manifesto de teste ativo atribuído:
 
-O teste físico ainda deve ser realizado em aparelho Android real. Testes automatizados e build de CI não comprovam comportamento do sistema operacional com tela bloqueada.
+1. Entre no app. O servidor é consultado antes de pedir consentimento, localização ou registrar token push; motoristas fora da allowlist não recebem o fluxo nativo.
+2. Leia o aviso de monitoramento e conceda localização precisa/em segundo plano e notificações, conforme o sistema solicitar.
+3. Confirme na Torre que a última posição recebida aparece e que os horários de captura, recebimento e atualização da central não são confundidos.
+4. Bloqueie a tela por pelo menos 30 minutos. Durante o período, abra Waze, Google Maps ou Radarbot sem encerrar o Global Driver. Verifique que o serviço continua ativo e que chegam amostras recentes.
+5. Faça um trecho de teste sem internet. Confirme a fila local e, ao restabelecer a rede, a sincronização. As amostras só devem ser removidas após confirmação do servidor (ACK).
+6. Resolva uma parada no manifesto de teste sem concluir o manifesto; o GPS deve continuar. Conclua a operação de teste integralmente e confirme o encerramento automático, sem encerrar enquanto houver outro manifesto ativo.
+7. Faça um logout antecipado de teste e confirme a auditoria e o alerta na Torre. Registre modelo do aparelho, versão Android, horários e resultados.
 
-## Backend e isolamento
+Não registrar entregas, baixas, pagamentos, fotos ou assinaturas fictícias em dados operacionais reais. Testes automatizados e build de CI não comprovam comportamento do sistema com a tela bloqueada.
 
-No checkout atual, a migration e a Edge Function de ingestão estão apenas preparados; nada foi aplicado ou publicado em produção. A validação desta branch inclui testes de contrato estáticos para sessão, token, auditoria, RLS e escopo do motorista. Para homologação real, use um projeto Supabase de staging separado, com contas e manifestos de teste. Até aqui não foi identificado um projeto Global Driver explicitamente designado para staging. Os projetos disponíveis não foram alterados.
+## Comunicação e limites
 
-A interface reaproveitada mantém a configuração Supabase já existente. Portanto, não autentique nem faça mutações com dados reais para tentar validar GPS. Não implante esta migration ou estas funções no projeto de produção como substituto de staging.
+As conversas existentes continuam usando o módulo de mensagens já presente. O app nativo pode registrar o token push do motorista autorizado, mas o envio operacional de notificações APNs/FCM pelo backend ainda não está configurado; não considerar push nativo validado até que o envio server-side seja implementado e confirmado. O recebimento de GPS depende também de permissões do aparelho e do sistema operacional.
 
 ## iOS, assinatura e TestFlight
 
-O workflow `Global Driver iOS simulator build (unsigned)` é manual e compila apenas para simulador, sem assinatura. Um build para iPhone/TestFlight requer uma conta Apple Developer Program, um identificador de app/bundle ID, certificados e provisioning profiles válidos, acesso ao App Store Connect e armazenamento das credenciais em secrets protegidos do GitHub. Este repositório não configura nem executa assinatura, envio ao TestFlight ou contratação de serviço; não há credenciais de assinatura incluídas.
+O workflow `Global Driver iOS simulator build (unsigned)` é manual e compila apenas para simulador, sem assinatura. Isso não instala em iPhone físico nem permite TestFlight. Distribuição em dispositivo exige ativos válidos de assinatura Apple, provisioning profiles, acesso ao App Store Connect e armazenamento seguro dos segredos no GitHub. Nenhuma assinatura, serviço pago ou publicação em loja foi contratada ou configurada.

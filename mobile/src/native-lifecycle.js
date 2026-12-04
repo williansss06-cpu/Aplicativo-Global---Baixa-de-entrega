@@ -125,13 +125,27 @@
       }
       const userId = session.user.id;
       lastUserId = userId;
-      const active = await getActiveManifests();
-      const manifestIds = [...new Set(active.map((item) => item.id).filter(Boolean))];
       const status = await tracker.getStatus().catch(() => ({ active: false }));
       if (status.sessionId && status.userId && status.userId !== userId) {
         setNotice('Este aparelho ainda mantém uma sessão de rastreamento de outro motorista. A operação anterior precisa ser encerrada e sincronizada antes de trocar de conta.', 'error');
         return;
       }
+      const { data: access, error: accessError } = await api.sb.functions.invoke('global-manifestos', { body: {
+        action: 'native-tracking-access', session_id: status.sessionId || null, device_id: deviceId(),
+      } });
+      if (accessError) throw accessError;
+      if (access?.allowed !== true) {
+        if (access?.session_ended === true && status.sessionId) {
+          if (Number(status.pendingSamples || 0) > 0) {
+            setNotice('A sessão anterior foi encerrada no servidor. As posições offline serão preservadas para sincronização antes de iniciar outra operação.', 'info');
+            return;
+          }
+          await tracker.stop({ reason: 'server_session_already_ended', serverConfirmed: true, flushPending: true });
+        }
+        return;
+      }
+      const active = await getActiveManifests();
+      const manifestIds = [...new Set(active.map((item) => item.id).filter(Boolean))];
       if (!manifestIds.length) {
         if (status.sessionId) {
           const { data: closed, error: closeError } = await api.sb.functions.invoke('global-manifestos', { body: {

@@ -25,12 +25,47 @@ const actionBlock = (action, nextAction) => {
 test('abrir sessão exige motorista autenticado, manifesto atribuído e estado operacional ativo', () => {
   const block = actionBlock('open-location-session', 'update-location-session');
   assert.match(block, /profile\.perfil !== "motorista"/);
+  assert.match(block, /profile\.native_tracking_test_enabled !== true/);
   assert.match(block, /m\.motorista_id !== user\.id/);
   assert.match(block, /\["released", "in_progress"\]/);
   assert.match(block, /crypto\.getRandomValues\(bytes\)/);
   assert.match(block, /tracking_token_hash: tokenHash/);
   assert.doesNotMatch(block, /tracking_token:\s*trackingToken\s*\}\).*insert/i);
   assert.match(migration, /CREATE UNIQUE INDEX global_driver_location_sessions_device_active_uidx[\s\S]*?WHERE ended_at IS NULL/);
+});
+
+test('piloto nativo fica desativado por padrão, permite no máximo um motorista e não interrompe sessão já aberta', () => {
+  assert.match(migration, /ADD COLUMN IF NOT EXISTS native_tracking_test_enabled boolean NOT NULL DEFAULT false/);
+  assert.match(migration, /CREATE UNIQUE INDEX IF NOT EXISTS global_entrega_usuarios_single_native_test_driver_uidx[\s\S]*?WHERE native_tracking_test_enabled = true AND perfil = 'motorista'/);
+  assert.match(manifestos, /native_tracking_test_enabled/);
+  assert.match(migration, /CREATE TABLE public\.global_driver_native_pilot_access_audit[\s\S]*?ENABLE ROW LEVEL SECURITY/);
+  assert.match(migration, /global_driver_guard_native_pilot_flag_trg[\s\S]*?BEFORE UPDATE OF native_tracking_test_enabled/);
+  assert.match(migration, /GRANT EXECUTE ON FUNCTION public\.global_driver_set_native_pilot_driver\(uuid,uuid\) TO service_role/);
+  const setPilot = actionBlock('set-native-tracking-test-driver', 'native-tracking-access');
+  assert.match(setPilot, /profile\.perfil !== "admin"/);
+  assert.match(setPilot, /global_driver_set_native_pilot_driver/);
+  const access = actionBlock('native-tracking-access', 'open-location-session');
+  assert.match(access, /profile\.native_tracking_test_enabled === true/);
+  assert.match(access, /getNativeSessionState\(db, user\.id, body\.device_id, body\.session_id\)/);
+  assert.match(access, /sessionState === "active"/);
+  assert.match(access, /session_ended: sessionState === "ended"/);
+  const push = actionBlock('register-push-token', 'unregister-push-token');
+  assert.match(push, /profile\.perfil === "motorista" && profile\.native_tracking_test_enabled !== true/);
+  const update = actionBlock('update-location-session', 'resume-location-session');
+  const resume = actionBlock('resume-location-session', 'close-location-session');
+  assert.match(update, /\.is\("ended_at", null\)/);
+  assert.match(resume, /\.is\("ended_at", null\)/);
+  assert.match(lifecycle, /access\?\.session_ended === true[\s\S]*?tracker\.stop\(\{ reason: 'server_session_already_ended', serverConfirmed: true, flushPending: true \}\)/);
+});
+
+test('app consulta autorização do piloto antes de consentimento e registro de push', () => {
+  const gate = lifecycle.indexOf("action: 'native-tracking-access'");
+  const denied = lifecycle.indexOf('if (access?.allowed !== true) {', gate);
+  const consent = lifecycle.indexOf('showDisclosure(userId)', gate);
+  const pushRegistration = lifecycle.indexOf('ensurePushRegistration(userId)', gate);
+  assert.ok(gate >= 0 && denied > gate);
+  assert.ok(consent > denied);
+  assert.ok(pushRegistration > denied);
 });
 
 test('retomada valida sessão, motorista, aparelho e manifesto, rotaciona token e não reabre sessão encerrada', () => {
@@ -118,13 +153,14 @@ test('Android trata a parada remota somente pelo fluxo de confirmação implemen
 
 test('documentação não confunde registro de token push com envio APNs/FCM operacional', () => {
   assert.match(lifecycle, /register-push-token/);
-  assert.match(docs, /envio de notificações APNs\/FCM pelo backend ainda não está implementado\/configurado/);
-  assert.match(docs, /sandbox Linux não tem Android SDK\/ADB/);
-  assert.match(docs, /nenhum teste em aparelho real por 30 minutos foi realizado aqui/);
+  assert.match(docs, /envio APNs\/FCM pelo backend ainda não está configurado/);
+  assert.match(docs, /Este sandbox Linux não tem Android SDK\/ADB/);
+  assert.match(docs, /não foi feito teste em aparelho real por 30 minutos/);
 });
 
 test('migration aplica RLS a cada tabela e restringe leituras autenticadas de telemetria a administradores', () => {
   const tables = [
+    'global_driver_native_pilot_access_audit',
     'global_driver_location_sessions',
     'global_driver_location_samples',
     'global_driver_location_latest',
@@ -141,6 +177,8 @@ test('migration aplica RLS a cada tabela e restringe leituras autenticadas de te
   }
   assert.match(migration, /GRANT SELECT ON public\.global_driver_location_latest TO authenticated/);
   assert.match(migration, /CREATE POLICY global_driver_location_latest_admin_read[\s\S]*?FOR SELECT TO authenticated[\s\S]*?p\.user_id = auth\.uid\(\) AND p\.perfil = 'admin' AND p\.ativo = true/);
+  assert.match(migration, /REVOKE ALL ON SEQUENCE[\s\S]*?FROM PUBLIC, anon, authenticated/);
+  assert.match(migration, /GRANT USAGE, SELECT ON SEQUENCE[\s\S]*?TO service_role/);
   for (const table of tables.filter((name) => name !== 'global_driver_location_latest')) {
     assert.doesNotMatch(migration, new RegExp(`GRANT [^;]* ON public\\.${table} TO [^;]*authenticated`));
   }

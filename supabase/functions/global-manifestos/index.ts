@@ -48,12 +48,21 @@ async function authenticate(req: Request, adminRequired = false) {
   const { data: authData, error: authError } = await db.auth.getUser(jwt);
   if (authError || !authData.user) throw Object.assign(new Error("Sessão inválida"), { status: 401 });
   const { data: profile, error: profileError } = await db.from("global_entrega_usuarios")
-    .select("user_id,nome,perfil,ativo,placa").eq("user_id", authData.user.id).maybeSingle();
+    .select("user_id,nome,perfil,ativo,placa,native_tracking_test_enabled").eq("user_id", authData.user.id).maybeSingle();
   if (profileError || !profile || profile.ativo !== true || !["admin", "motorista"].includes(profile.perfil)) {
     throw Object.assign(new Error("Perfil inativo ou não autorizado"), { status: 403 });
   }
   if (adminRequired && profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
   return { db, user: authData.user, profile };
+}
+
+async function getNativeSessionState(db: any, userId: string, deviceId: unknown, sessionId: unknown) {
+  if (!uuid(deviceId) || !uuid(sessionId)) return null;
+  const { data, error } = await db.from("global_driver_location_sessions").select("id,ended_at")
+    .eq("id", sessionId).eq("user_id", userId).eq("device_id", deviceId).maybeSingle();
+  if (error) throw Object.assign(new Error("Não foi possível verificar a sessão GPS ativa"), { status: 500 });
+  if (!data) return null;
+  return data.ended_at ? "ended" : "active";
 }
 
 async function loadActiveDriver(db: any, driverId: unknown) {
@@ -559,8 +568,28 @@ Deno.serve(async (req: Request) => {
     const body = await jsonBody(req);
     const op = String(body.action || "");
 
+    if (op === "set-native-tracking-test-driver") {
+      if (profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
+      if (!Object.prototype.hasOwnProperty.call(body, "driver_id")) throw Object.assign(new Error("Informe um motorista ou null para desativar o piloto"), { status: 400 });
+      const driverId = body.driver_id === null ? null : String(body.driver_id);
+      if (driverId !== null && !uuid(driverId)) throw Object.assign(new Error("Identificador de motorista inválido"), { status: 400 });
+      const { error } = await db.rpc("global_driver_set_native_pilot_driver", {
+        p_driver_user_id: driverId, p_actor_user_id: user.id,
+      });
+      if (error) throw Object.assign(new Error("Não foi possível registrar a autorização do piloto"), { status: 409 });
+      return response(req, { ok: true, driver_id: driverId, enabled: driverId !== null });
+    }
+
+    if (op === "native-tracking-access") {
+      if (profile.perfil !== "motorista") return response(req, { allowed: false });
+      if (profile.native_tracking_test_enabled === true) return response(req, { allowed: true, source: "single-driver-pilot" });
+      const sessionState = await getNativeSessionState(db, user.id, body.device_id, body.session_id);
+      if (sessionState === "active") return response(req, { allowed: true, source: "existing-session", existing_session: true });
+      return response(req, { allowed: false, existing_session: sessionState !== null, session_ended: sessionState === "ended" });
+    }
+
     if (op === "open-location-session") {
-      if (profile.perfil !== "motorista") throw Object.assign(new Error("Somente o motorista autenticado pode iniciar rastreamento operacional"), { status: 403 });
+      if (profile.perfil !== "motorista" || profile.native_tracking_test_enabled !== true) throw Object.assign(new Error("O rastreamento nativo está restrito ao motorista autorizado para o piloto"), { status: 403 });
       const deviceId = String(body.device_id || "");
       const disclosureVersion = String(body.disclosure_version || "");
       const manifestIds = [...new Set(Array.isArray(body.manifest_ids) ? body.manifest_ids.map(String) : [])];
@@ -665,6 +694,7 @@ Deno.serve(async (req: Request) => {
 
     if (op === "register-push-token") {
       if (!uuid(body.device_id) || !["admin", "motorista"].includes(profile.perfil)) throw Object.assign(new Error("Dispositivo não autorizado"), { status: 400 });
+      if (profile.perfil === "motorista" && profile.native_tracking_test_enabled !== true) throw Object.assign(new Error("Notificações nativas não habilitadas para este motorista de teste"), { status: 403 });
       const platform = String(body.platform || "");
       const token = String(body.token || "").trim();
       if (!["android", "ios"].includes(platform) || token.length < 20 || token.length > 4096) throw Object.assign(new Error("Plataforma ou token push inválido"), { status: 400 });

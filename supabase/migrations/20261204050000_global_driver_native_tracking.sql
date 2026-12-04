@@ -1,6 +1,81 @@
 -- Global Driver native tracking: additive only; no existing operational rows are changed.
 -- Raw tracking tokens are never persisted. Only their SHA-256 hashes are stored.
 
+-- Native pilot is disabled for every existing driver unless an administrator enables one.
+ALTER TABLE public.global_entrega_usuarios
+  ADD COLUMN IF NOT EXISTS native_tracking_test_enabled boolean NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX IF NOT EXISTS global_entrega_usuarios_single_native_test_driver_uidx
+  ON public.global_entrega_usuarios (native_tracking_test_enabled)
+  WHERE native_tracking_test_enabled = true AND perfil = 'motorista';
+
+CREATE TABLE public.global_driver_native_pilot_access_audit (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  driver_user_id uuid REFERENCES auth.users(id) ON DELETE RESTRICT,
+  enabled boolean NOT NULL,
+  actor_user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
+  changed_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.global_driver_native_pilot_access_audit ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.global_driver_native_pilot_access_audit FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON public.global_driver_native_pilot_access_audit TO service_role;
+
+CREATE OR REPLACE FUNCTION public.global_driver_guard_native_pilot_flag()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NEW.native_tracking_test_enabled IS DISTINCT FROM OLD.native_tracking_test_enabled
+     AND COALESCE(auth.role(), '') <> 'service_role'
+     AND session_user NOT IN ('postgres', 'supabase_admin') THEN
+    RAISE EXCEPTION 'Native tracking pilot access can only be changed by the authorized server action';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.global_driver_guard_native_pilot_flag() FROM PUBLIC, anon, authenticated;
+
+CREATE TRIGGER global_driver_guard_native_pilot_flag_trg
+  BEFORE UPDATE OF native_tracking_test_enabled ON public.global_entrega_usuarios
+  FOR EACH ROW EXECUTE FUNCTION public.global_driver_guard_native_pilot_flag();
+
+CREATE OR REPLACE FUNCTION public.global_driver_set_native_pilot_driver(
+  p_driver_user_id uuid,
+  p_actor_user_id uuid
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF p_driver_user_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.global_entrega_usuarios
+    WHERE user_id = p_driver_user_id AND perfil = 'motorista' AND ativo = true
+  ) THEN
+    RAISE EXCEPTION 'The selected pilot driver must be an active registered driver';
+  END IF;
+
+  UPDATE public.global_entrega_usuarios
+  SET native_tracking_test_enabled = false
+  WHERE native_tracking_test_enabled = true AND perfil = 'motorista';
+
+  IF p_driver_user_id IS NOT NULL THEN
+    UPDATE public.global_entrega_usuarios
+    SET native_tracking_test_enabled = true
+    WHERE user_id = p_driver_user_id AND perfil = 'motorista' AND ativo = true;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'The selected pilot driver could not be enabled';
+    END IF;
+  END IF;
+
+  INSERT INTO public.global_driver_native_pilot_access_audit(driver_user_id, enabled, actor_user_id)
+  VALUES (p_driver_user_id, p_driver_user_id IS NOT NULL, p_actor_user_id);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.global_driver_set_native_pilot_driver(uuid,uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.global_driver_set_native_pilot_driver(uuid,uuid) TO service_role;
+
 CREATE TABLE public.global_driver_location_sessions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
@@ -113,6 +188,8 @@ CREATE INDEX global_driver_push_tokens_user_active_idx
 ALTER TABLE public.global_driver_push_tokens ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.global_driver_push_tokens FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE ON public.global_driver_push_tokens TO service_role;
+REVOKE ALL ON SEQUENCE public.global_driver_native_pilot_access_audit_id_seq, public.global_driver_location_samples_id_seq, public.global_driver_logout_audit_id_seq, public.global_driver_push_tokens_id_seq FROM PUBLIC, anon, authenticated;
+GRANT USAGE, SELECT ON SEQUENCE public.global_driver_native_pilot_access_audit_id_seq, public.global_driver_location_samples_id_seq, public.global_driver_logout_audit_id_seq, public.global_driver_push_tokens_id_seq TO service_role;
 
 DO $$
 BEGIN
