@@ -106,7 +106,7 @@ async function restrictionAudit(db: any, manifestId: string) {
 
 async function detail(db: any, manifest: any, includePdf = false, adminView = false) {
   const auditQuery = adminView ? restrictionAudit(db, manifest.id) : Promise.resolve({ data: [], error: null });
-  const [stops, invoices, restrictions, routes, changes, audit, attempts] = await Promise.all([
+  const [stops, invoices, restrictions, routes, changes, audit, attempts, timeline] = await Promise.all([
     db.from("global_manifesto_paradas").select("*").eq("manifesto_id", manifest.id).order("sequencia"),
     db.from("global_manifesto_entregas").select("*").eq("manifesto_id", manifest.id).order("criado_em"),
     db.from("global_manifesto_restricoes").select("*").eq("manifesto_id", manifest.id).order("criado_em"),
@@ -115,12 +115,13 @@ async function detail(db: any, manifest: any, includePdf = false, adminView = fa
     auditQuery,
     db.from("global_manifesto_rota_auditoria").select("detalhes,registrado_em").eq("manifesto_id", manifest.id)
       .eq("evento", "delivery_attempt_failed").order("registrado_em", { ascending: false }).limit(5000),
+    adminView ? db.from("global_manifesto_rota_auditoria").select("id,evento,detalhes,registrado_em").eq("manifesto_id",manifest.id).order("registrado_em",{ascending:false}).limit(2000) : Promise.resolve({data:[],error:null}),
   ]);
   if (audit.error?.message === "HISTORICO_AUDITORIA_LIMITE_100000") {
     console.error("[global-manifestos] restriction audit history reached safe read limit", JSON.stringify({ cap: 100000 }));
     throw Object.assign(new Error("O histórico de confirmações deste manifesto atingiu o limite seguro de leitura; a liberação foi bloqueada para preservar a auditoria."), { status: 503 });
   }
-  for (const r of [stops, invoices, restrictions, routes, changes, audit, attempts]) if (r.error) throw Object.assign(new Error("Falha ao consultar dados do manifesto"), { status: 500 });
+  for (const r of [stops, invoices, restrictions, routes, changes, audit, attempts, timeline]) if (r.error) throw Object.assign(new Error("Falha ao consultar dados do manifesto"), { status: 500 });
   const invoiceRows = invoices.data || [];
   const deliveryIds = invoiceRows.map((item: any) => item.entrega_id).filter(Boolean);
   let deliveryStatus: Record<string, { status: string; completed_at: string | null }> = {};
@@ -159,6 +160,7 @@ async function detail(db: any, manifest: any, includePdf = false, adminView = fa
     routes: adminView ? routeRows : routeRows.map((r: any) => ({ id: r.id, versao: r.versao, status: r.status, sequencia: r.sequencia, chegadas: r.chegadas, metricas: r.metricas, fonte: r.fonte, trafego_considerado: r.trafego_considerado, calculada_em: r.calculada_em })),
     changes: adminView ? changeRows : changeRows.map((c: any) => ({ id: c.id, sequencia_original: c.sequencia_original, sequencia_proposta: c.sequencia_proposta, motivo: c.motivo, motivo_detalhe: c.motivo_detalhe, ciente: c.ciente, observacoes_apresentadas: c.observacoes_apresentadas, impacto_sla: c.impacto_sla, requer_aprovacao: c.requer_aprovacao, status: c.status, resultado: c.resultado, criado_em: c.criado_em, decidido_em: c.decidido_em })),
     audit: adminView ? audit.data || [] : [],
+    timeline: adminView ? timeline.data || [] : [],
   };
 }
 
@@ -554,6 +556,35 @@ Deno.serve(async (req: Request) => {
     }
     const body = await jsonBody(req);
     const op = String(body.action || "");
+
+    if (op === "list-messages" || op === "send-message" || op === "read-message") {
+      const manifest = await authorizeManifest(db, profile, String(body.manifest_id || ""));
+      const assignedDriver = String(manifest.motorista_id || "");
+      const isAssignedDriver = profile.perfil === "motorista" && user.id === assignedDriver;
+      if (profile.perfil !== "admin" && !isAssignedDriver) throw Object.assign(new Error("Acesso à conversa não autorizado"), { status: 404 });
+      if (op === "list-messages") {
+        const { data, error } = await db.from("global_manifesto_mensagens").select("id,manifesto_id,sender_user_id,recipient_user_id,body,created_at,read_at").eq("manifesto_id",manifest.id).order("created_at",{ascending:true}).limit(500);
+        if (error) throw Object.assign(new Error("Não foi possível carregar as mensagens"),{status:500});
+        return response(req,{messages:data||[]});
+      }
+      if (op === "read-message") {
+        if (!uuid(body.message_id)) throw Object.assign(new Error("Mensagem inválida"),{status:400});
+        const {data,error}=await db.from("global_manifesto_mensagens").update({read_at:new Date().toISOString()}).eq("id",body.message_id).eq("manifesto_id",manifest.id).eq("recipient_user_id",user.id).is("read_at",null).select("id,read_at").maybeSingle();
+        if(error)throw Object.assign(new Error("Não foi possível confirmar a leitura"),{status:409});
+        return response(req,{ok:true,read:data||null});
+      }
+      const text=String(body.body||"").trim();
+      if(text.length<1||text.length>1000)throw Object.assign(new Error("A mensagem deve ter de 1 a 1.000 caracteres"),{status:400});
+      if(body.safe_to_message!==true)throw Object.assign(new Error("Confirme que está parado em local seguro antes de enviar"),{status:400});
+      if(isAssignedDriver&&manifest.status!=="in_progress")throw Object.assign(new Error("O motorista só pode responder durante uma viagem ativa"),{status:409});
+      let recipient: string;
+      if(isAssignedDriver) recipient=String(manifest.criado_por||"");
+      else recipient=assignedDriver;
+      if(!uuid(recipient))throw Object.assign(new Error("Destinatário da conversa indisponível"),{status:409});
+      const {data,error}=await db.from("global_manifesto_mensagens").insert({manifesto_id:manifest.id,sender_user_id:user.id,recipient_user_id:recipient,body:text}).select("id,manifesto_id,sender_user_id,recipient_user_id,body,created_at,read_at").single();
+      if(error)throw Object.assign(new Error("A mensagem não pôde ser enviada"),{status:409});
+      return response(req,{ok:true,message:data});
+    }
 
     if (op === "list") {
       const columns = "id,numero_manifesto,data_emissao,motorista_id,motorista_nome,placa,tipo_veiculo,numero_frete,status,versao_rota,criado_em,liberado_em,iniciado_em,observacoes_originais,totais,entregas_total,entregas_concluidas" + (profile.perfil === "admin" ? ",hash_pdf" : "");

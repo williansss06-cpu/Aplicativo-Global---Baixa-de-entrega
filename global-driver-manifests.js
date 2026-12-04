@@ -10,7 +10,7 @@
   const state = {
     manifests: [], pending: [], details: new Map(), active: null, form: null, invoices: [], rules: [],
     file: null, fileHash: '', fileUrl: '', route: null, routeId: null, sequence: [],
-    driverManifests: [], completedManifestLinks: [], driverBusy: false, driverDataLoaded: false, driverLoadError: '', driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null,
+    driverManifests: [], completedManifestLinks: [], driverBusy: false, driverDataLoaded: false, driverLoadError: '', driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null, monitorData: [], monitorGps: [], monitorSelected: null, monitorTimer: null, monitorChannel: null, monitorBusy: false, messageChannel: null, messageChannelUser: null,
     operationalSettings: null, settingsLoaded: false, settingsLoading: null, completionBusy: false, activeTrip: null, autoGroupedInvoiceCount: 0
   };
   const esc = (value = '') => String(value).replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[m]));
@@ -75,7 +75,7 @@
         <div id="gdEditor" class="panel"><div class="gd-empty">Importe um manifesto em PDF ou abra um existente.</div></div>
       </section>
       <div id="gdReorderModal" class="gd-modal" hidden role="dialog" aria-modal="true" aria-labelledby="gdReorderTitle"><div class="gd-modalbox"><div class="gd-toolbar"><h2 id="gdReorderTitle">Solicitar alteração de sequência</h2><button id="gdCloseReorder" class="gd-smallbtn">Fechar</button></div><div id="gdReorderContent"></div></div></div>
-      <section id="gdMonitor" class="page hidden"><h1>Monitoramento de manifestos</h1><div class="sub">Estados, sequência atual, alterações e última posição conhecida.</div><div id="gdMonitorStats" class="gd-stat"></div><div class="panel"><div id="gdMonitorList" class="gd-list"></div><div id="gdMonitorMap" class="gd-map"></div></div></section>`);
+      <section id="gdMonitor" class="page hidden gd-control-tower"><h1>Torre de controle operacional</h1><div class="sub">Atualização automática sem recarregar. Posição e previsões só aparecem quando há dados válidos; navegadores móveis podem suspender atualizações em segundo plano.</div><div id="gdMonitorStats" class="gd-stat"></div><p class="gd-muted">OTD realizado compara a baixa registrada com o prazo/agendamento cadastrado; não mede pontualidade de chegada. A previsão considera somente ETAs de rota validada. GPS recente é definido pelo limite configurável.</p><div class="gd-monitor-filters"><input id="gdFilterSearch" type="search" placeholder="Motorista ou manifesto"><select id="gdFilterDriver"><option value="">Todos os motoristas</option></select><input id="gdFilterDateFrom" type="date" aria-label="Período inicial"><input id="gdFilterDateTo" type="date" aria-label="Período final"><select id="gdFilterStatus"><option value="">Todas as situações</option><option value="planned">Programado</option><option value="released">Liberado</option><option value="in_progress">Em viagem</option><option value="completed">Concluído</option></select><select id="gdFilterRisk"><option value="">Todos os riscos</option><option value="red">Atraso</option><option value="yellow">Risco</option><option value="gray">Sem previsão/GPS</option><option value="green">Dentro do prazo</option><option value="blue">Concluído no prazo observado</option><option value="purple">Concluído após prazo observado</option></select><button id="gdMonitorRefresh" class="btn ghost">Atualizar agora</button></div><div class="gd-monitor-grid"><aside id="gdMonitorList" class="gd-monitor-list" aria-label="Motoristas e manifestos"></aside><div class="gd-monitor-main"><div id="gdMonitorMap" class="gd-map"></div><div id="gdMonitorDetail" class="gd-monitor-detail"><div class="gd-empty">Selecione um motorista ou manifesto para ver rota e eventos registrados.</div></div></div></div><p class="gd-muted">GPS atualiza quando há comunicação do dispositivo; não há trilha histórica, velocidade ou rumo persistidos nesta versão. O navegador pode interromper atividade com a tela bloqueada.</p></section>`);
   };
   const addNavigation = () => {
     const aside = document.querySelector('#app aside');
@@ -96,10 +96,10 @@
   };
   const openPage = (id, button) => {
     legacy.show(id, button);
-    document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos');
+    document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'||id==='gdMonitor');
       if (id === 'manifestos') { loadOperationalSettings().then(loadAdminData).catch(showError); }
       if (id === 'config' && legacy.perfil?.perfil === 'admin') loadOperationalSettings().catch(showError);
-    if (id === 'gdMonitor') loadMonitoring().catch(showError);
+    if (id === 'gdMonitor') { if(!state.settingsLoaded)loadOperationalSettings().catch(()=>{}); loadMonitoring().catch(showError); }
   };
   const showMessage = (text, type = '') => {
     const target = document.getElementById('gdPageMessage');
@@ -119,7 +119,7 @@
   };
   const setEditorBusy = (busy) => document.getElementById('gdEditor')?.querySelectorAll('input,select,textarea,button').forEach((element)=>{element.disabled=busy;});
   const newForm = () => ({ id:uuid(), status:'draft', manifest_number:'', issue_date:'', driver_id:'', driver_name:'', vehicle_plate:'', vehicle_type:'', freight_number:'', origin_address:state.operationalSettings?.default_origin_address || DEFAULT_ORIGIN_ADDRESS, departure_at:'', max_shift_minutes:settingValue('max_shift_minutes'), max_continuous_drive_minutes:settingValue('max_continuous_drive_minutes'), break_minutes:settingValue('break_minutes'), safety_buffer_minutes:settingValue('safety_buffer_minutes'), duty_confirmed:false, vehicle_confirmed:false, checklist_confirmed:false, review_confirmed:false, total_volumes:'', real_weight_kg:'', taxed_weight_kg:'', total_invoice_value:'', original_observations:'', parsed_header:{} });
-  const OPERATIONAL_COLUMNS = 'id,default_origin_address,max_shift_minutes,max_continuous_drive_minutes,break_minutes,average_service_minutes,safety_buffer_minutes,updated_at';
+  const OPERATIONAL_COLUMNS = 'id,default_origin_address,max_shift_minutes,max_continuous_drive_minutes,break_minutes,average_service_minutes,safety_buffer_minutes,gps_stale_minutes,risk_warning_minutes,delay_tolerance_minutes,updated_at';
   const loadOperationalSettings = async () => {
     if (legacy.perfil?.perfil !== 'admin') return null;
     if (state.settingsLoaded) { renderOperationalConfig(); return state.operationalSettings; }
@@ -127,7 +127,7 @@
     state.settingsLoading = (async () => {
       const { data, error } = await legacy.sb.from('global_driver_operational_settings').select(OPERATIONAL_COLUMNS).eq('id','global').maybeSingle();
       if (error || !data) {
-        state.operationalSettings = { id:'global', default_origin_address:DEFAULT_ORIGIN_ADDRESS, max_shift_minutes:null, max_continuous_drive_minutes:null, break_minutes:null, average_service_minutes:null, safety_buffer_minutes:null };
+        state.operationalSettings = { id:'global', default_origin_address:DEFAULT_ORIGIN_ADDRESS, max_shift_minutes:null, max_continuous_drive_minutes:null, break_minutes:null, average_service_minutes:null, safety_buffer_minutes:null, gps_stale_minutes:5, risk_warning_minutes:30, delay_tolerance_minutes:0 };
         state.settingsLoaded = false;
         renderOperationalConfig();
         const status=document.getElementById('gdSettingsMessage');
@@ -147,14 +147,14 @@
     let root = document.getElementById('gdOperationalConfig');
     if (!root) { root = document.createElement('div'); root.id='gdOperationalConfig'; page.append(root); }
     const s = state.operationalSettings || {};
-    root.innerHTML = `<div class="panel gd-settings"><h2>Parâmetros operacionais de roteirização</h2><p class="gd-muted">Valores definidos pelo administrador. Campos numéricos sem cadastro permanecem vazios; não são presumidos.</p><div class="gd-formgrid"><label class="wide">Endereço padrão de origem<input data-gd-setting="default_origin_address" value="${esc(s.default_origin_address || DEFAULT_ORIGIN_ADDRESS)}"></label><label>Jornada máxima (min)<input type="number" min="1" data-gd-setting="max_shift_minutes" value="${esc(s.max_shift_minutes ?? '')}"></label><label>Direção contínua máxima (min)<input type="number" min="0" data-gd-setting="max_continuous_drive_minutes" value="${esc(s.max_continuous_drive_minutes ?? '')}"></label><label>Pausa/descanso (min)<input type="number" min="0" data-gd-setting="break_minutes" value="${esc(s.break_minutes ?? '')}"></label><label>Atendimento médio por entrega (min)<input type="number" min="0" data-gd-setting="average_service_minutes" value="${esc(s.average_service_minutes ?? '')}"></label><label>Margem de segurança (min)<input type="number" min="0" data-gd-setting="safety_buffer_minutes" value="${esc(s.safety_buffer_minutes ?? '')}"></label></div><div class="gd-toolbar"><button type="button" id="gdSaveSettings" class="btn orange">Salvar configurações</button><span class="gd-muted">Novos manifestos usam estes padrões; endereço, jornada, direção contínua, pausas, atendimento e margem podem ser ajustados por viagem.</span></div><div id="gdSettingsMessage" class="gd-statusline" role="status"></div></div>`;
+    root.innerHTML = `<div class="panel gd-settings"><h2>Parâmetros operacionais de roteirização</h2><p class="gd-muted">Valores definidos pelo administrador. Campos numéricos sem cadastro permanecem vazios; não são presumidos.</p><div class="gd-formgrid"><label class="wide">Endereço padrão de origem<input data-gd-setting="default_origin_address" value="${esc(s.default_origin_address || DEFAULT_ORIGIN_ADDRESS)}"></label><label>Jornada máxima (min)<input type="number" min="1" data-gd-setting="max_shift_minutes" value="${esc(s.max_shift_minutes ?? '')}"></label><label>Direção contínua máxima (min)<input type="number" min="0" data-gd-setting="max_continuous_drive_minutes" value="${esc(s.max_continuous_drive_minutes ?? '')}"></label><label>Pausa/descanso (min)<input type="number" min="0" data-gd-setting="break_minutes" value="${esc(s.break_minutes ?? '')}"></label><label>Atendimento médio por entrega (min)<input type="number" min="0" data-gd-setting="average_service_minutes" value="${esc(s.average_service_minutes ?? '')}"></label><label>Margem de segurança (min)<input type="number" min="0" data-gd-setting="safety_buffer_minutes" value="${esc(s.safety_buffer_minutes ?? '')}"></label><h3 class="wide">Limites dos alertas da torre de controle</h3><label>GPS desatualizado após (min)<input type="number" min="1" max="1440" data-gd-setting="gps_stale_minutes" value="${esc(s.gps_stale_minutes ?? 5)}"></label><label>Alerta de risco antes do compromisso (min)<input type="number" min="0" max="1440" data-gd-setting="risk_warning_minutes" value="${esc(s.risk_warning_minutes ?? 30)}"></label><label>Tolerância de atraso após compromisso (min)<input type="number" min="0" max="1440" data-gd-setting="delay_tolerance_minutes" value="${esc(s.delay_tolerance_minutes ?? 0)}"></label></div><div class="gd-toolbar"><button type="button" id="gdSaveSettings" class="btn orange">Salvar configurações</button><span class="gd-muted">Novos manifestos usam estes padrões; endereço, jornada, direção contínua, pausas, atendimento e margem podem ser ajustados por viagem.</span></div><div id="gdSettingsMessage" class="gd-statusline" role="status"></div></div>`;
     root.querySelector('#gdSaveSettings').addEventListener('click', async () => {
       const status = root.querySelector('#gdSettingsMessage');
       const values = Object.fromEntries([...root.querySelectorAll('[data-gd-setting]')].map((el) => [el.dataset.gdSetting, el.value.trim()]));
-      const required = ['max_shift_minutes','max_continuous_drive_minutes','break_minutes','average_service_minutes','safety_buffer_minutes'];
-      for (const key of required) if (values[key] !== '' && (!Number.isInteger(Number(values[key])) || Number(values[key]) < (key === 'max_shift_minutes' ? 1 : 0) || Number(values[key]) > 1440)) { status.textContent='Informe minutos inteiros entre 0 e 1440; a jornada deve ser maior que zero.'; status.className='gd-statusline gd-alert danger'; return; }
+      const required = ['max_shift_minutes','max_continuous_drive_minutes','break_minutes','average_service_minutes','safety_buffer_minutes','gps_stale_minutes','risk_warning_minutes','delay_tolerance_minutes'];
+      for (const key of required) if (values[key] !== '' && (!Number.isInteger(Number(values[key])) || Number(values[key]) < (['max_shift_minutes','gps_stale_minutes'].includes(key) ? 1 : 0) || Number(values[key]) > 1440)) { status.textContent='Informe minutos inteiros entre 0 e 1440; a jornada deve ser maior que zero.'; status.className='gd-statusline gd-alert danger'; return; }
       if (!values.default_origin_address) { status.textContent='Informe o endereço padrão de origem.'; status.className='gd-statusline gd-alert danger'; return; }
-      const row = { id:'global', default_origin_address:values.default_origin_address, max_shift_minutes:values.max_shift_minutes === '' ? null : Number(values.max_shift_minutes), max_continuous_drive_minutes:values.max_continuous_drive_minutes === '' ? null : Number(values.max_continuous_drive_minutes), break_minutes:values.break_minutes === '' ? null : Number(values.break_minutes), average_service_minutes:values.average_service_minutes === '' ? null : Number(values.average_service_minutes), safety_buffer_minutes:values.safety_buffer_minutes === '' ? null : Number(values.safety_buffer_minutes), updated_at:new Date().toISOString() };
+      const row = { id:'global', default_origin_address:values.default_origin_address, max_shift_minutes:values.max_shift_minutes === '' ? null : Number(values.max_shift_minutes), max_continuous_drive_minutes:values.max_continuous_drive_minutes === '' ? null : Number(values.max_continuous_drive_minutes), break_minutes:values.break_minutes === '' ? null : Number(values.break_minutes), average_service_minutes:values.average_service_minutes === '' ? null : Number(values.average_service_minutes), safety_buffer_minutes:values.safety_buffer_minutes === '' ? null : Number(values.safety_buffer_minutes), gps_stale_minutes:Number(values.gps_stale_minutes||5), risk_warning_minutes:Number(values.risk_warning_minutes||30), delay_tolerance_minutes:Number(values.delay_tolerance_minutes||0), updated_at:new Date().toISOString() };
       status.textContent='Salvando…'; status.className='gd-statusline';
       try {
         const { error } = await legacy.sb.from('global_driver_operational_settings').upsert(row,{ onConflict:'id' });
@@ -618,7 +618,7 @@
     if(!state.settingsLoaded) throw new Error('Confirme as configurações operacionais antes de importar.');
     const files=document.createElement('input'); files.type='file';files.accept='application/pdf,.pdf';files.onchange=async()=>{try{await parsePdf(files.files?.[0]);}catch(e){showError(e);}};files.click();
   };
-  const openPageHandler = (id) => { document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'); if(id==='manifestos'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().then(loadAdminData).catch(showError); if(id==='config'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().catch(showError); if(id==='gdMonitor'&&legacy.perfil?.perfil==='admin')loadMonitoring().catch(showError); };
+  const openPageHandler = (id) => { document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'||id==='gdMonitor'); if(id==='manifestos'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().then(loadAdminData).catch(showError); if(id==='config'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().catch(showError); if(id==='gdMonitor'&&legacy.perfil?.perfil==='admin'){ensureMessageRealtime();loadOperationalSettings().catch(()=>{});loadMonitoring().catch(showError);} };
 
   // Driver manifesto navigation: one persistent trip per manifesto; legacy deliveries remain for avulsos only.
   const manifestStatusLabel=(value)=>({released:'Disponível',in_progress:'Em andamento',completed:'Concluído',planned:'Planejado',draft:'Rascunho',cancelled:'Cancelado'}[value]||'Disponível');
@@ -657,7 +657,7 @@
       }).join('');
       const observations=manifest.observacoes_originais||'Sem observações operacionais registradas.';
       const statusLine=current?`Parada ${currentStopNo} de ${trip.totalStops} · NF ${current.numero_nf||'—'} · ${current.destinatario||''}`:failures?`Todas as paradas foram visitadas; ${failures} insucesso(s) registrado(s).`:'Todas as entregas resolvidas.';
-      return `<article class="panel gd-manifestDriver" data-gd-manifest-card="${esc(manifest.id)}"><h2>Manifesto ${esc(manifest.numero_manifesto)} · ${esc(manifestStatusLabel(manifest.status))}</h2>${provisional?'<div class="gd-alert">Rota ainda não validada. Sequência provisória; viabilidade dos horários pendente e sem previsões fictícias.</div>':''}<div class="gd-stat gd-trip-stats"><div><span>Notas fiscais</span><b>${trip.totalInvoices}</b></div><div><span>Paradas</span><b>${trip.totalStops}</b></div><div><span>Progresso</span><b>${trip.completedInvoices}/${trip.totalInvoices}</b></div><div><span>Conclusão</span><b>${trip.progressPercent}%</b></div></div><div class="gd-progress"><span style="width:${trip.progressPercent}%"></span></div>${manifest.status==='in_progress'?`<p class="gd-current-stop"><b>${esc(statusLine)}</b></p>`:''}<h3>Sequência programada</h3><ol class="gd-trip-stops">${stopsHtml}</ol><div class="gd-observations gd-driver-observations"><b>Observações operacionais completas</b><br>${highlightOperationalNotes(observations)}</div><div class="gd-toolbar gd-trip-actions">${primary}${manifest.status!=='completed'?`<button type="button" class="btn ghost" data-gd-driver-reorder="${esc(manifest.id)}">Alterar sequência</button>`:''}</div></article>`;
+      return `<article class="panel gd-manifestDriver" data-gd-manifest-card="${esc(manifest.id)}"><h2>Manifesto ${esc(manifest.numero_manifesto)} · ${esc(manifestStatusLabel(manifest.status))}</h2>${provisional?'<div class="gd-alert">Rota ainda não validada. Sequência provisória; viabilidade dos horários pendente e sem previsões fictícias.</div>':''}<div class="gd-stat gd-trip-stats"><div><span>Notas fiscais</span><b>${trip.totalInvoices}</b></div><div><span>Paradas</span><b>${trip.totalStops}</b></div><div><span>Progresso</span><b>${trip.completedInvoices}/${trip.totalInvoices}</b></div><div><span>Conclusão</span><b>${trip.progressPercent}%</b></div></div><div class="gd-progress"><span style="width:${trip.progressPercent}%"></span></div>${manifest.status==='in_progress'?`<p class="gd-current-stop"><b>${esc(statusLine)}</b></p>`:''}<h3>Sequência programada</h3><ol class="gd-trip-stops">${stopsHtml}</ol><div class="gd-observations gd-driver-observations"><b>Observações operacionais completas</b><br>${highlightOperationalNotes(observations)}</div><div class="gd-toolbar gd-trip-actions">${primary}${manifest.status!=='completed'?`<button type="button" class="btn ghost" data-gd-driver-message="${esc(manifest.id)}">Mensagens</button><button type="button" class="btn ghost" data-gd-driver-reorder="${esc(manifest.id)}">Alterar sequência</button>`:''}</div></article>`;
     }).join('');
     const pendingStandalone=view.standaloneDeliveries.filter((delivery)=>String(delivery.status||'pendente')!=='entregue'&&!delivery.confirmado);
     const avulsoHtml=pendingStandalone.length?`<section class="gd-standalone"><h2>Entregas avulsas</h2>${pendingStandalone.map((delivery)=>`<article class="panel gd-standalone-card"><h3>NF ${esc(delivery.numero_nf||'—')} · ${esc(nomeDestinatario(delivery.destinatario)||'Destinatário')}</h3><p>${esc(delivery.endereco_entrega||'Endereço não cadastrado')} · ${esc([delivery.cidade,delivery.uf].filter(Boolean).join('/'))}</p><button type="button" class="btn orange full" data-gd-single-nav="${esc(delivery.id)}">Iniciar rota avulsa</button></article>`).join('')}</section>`:'';
@@ -678,6 +678,7 @@
     }));
     root.querySelectorAll('[data-gd-proof]').forEach((button)=>button.addEventListener('click',()=>window.abrirComprovante?.(button.dataset.gdProof)));
     root.querySelectorAll('[data-gd-driver-reorder]').forEach((button)=>button.addEventListener('click',()=>openReorder(button.dataset.gdDriverReorder)));
+    root.querySelectorAll('[data-gd-driver-message]').forEach((button)=>button.addEventListener('click',()=>manageConversation(button.dataset.gdDriverMessage).catch(showError)));
   };
 
   const renderTripRouteContext = (detail,trip,invoice) => {
@@ -805,14 +806,22 @@
       if(legacy.perfil?.perfil==='motorista'&&document.visibilityState==='visible')legacy.carregarEntregas().catch((error)=>console.warn('Atualização de entregas:',error.message));
     },350);
   };
+  const notifyIncomingMessage=(row)=>{
+    if(!row||row.recipient_user_id!==legacy.perfil?.user_id)return;
+    if('Notification' in window&&Notification.permission==='granted')try{new Notification('Nova mensagem · Global Driver',{body:'Há uma nova mensagem vinculada a uma viagem. Consulte quando estiver parado em local seguro.',tag:`gd-msg-${row.manifesto_id}`,data:{manifestId:row.manifesto_id}});}catch(_){}
+    const nav=document.getElementById('rotaIntegrada');if(nav?.classList.contains('nav-expand'))return;
+    let toast=document.getElementById('gdMessageToast');if(!toast){toast=document.createElement('div');toast.id='gdMessageToast';toast.className='gd-message-toast';document.body.append(toast);}
+    toast.innerHTML=`Nova mensagem vinculada a uma viagem. <button type="button" class="gd-smallbtn">Abrir conversa</button>`;toast.querySelector('button').onclick=()=>manageConversation(row.manifesto_id).catch(showError);toast.hidden=false;clearTimeout(state.messageToastTimer);state.messageToastTimer=setTimeout(()=>{toast.hidden=true;},12000);
+  };
+  const ensureMessageRealtime=()=>{
+    const userId=legacy.perfil?.user_id;if(!userId||!legacy.sb?.channel||state.messageChannelUser===userId)return;
+    if(state.messageChannel)legacy.sb.removeChannel?.(state.messageChannel);state.messageChannelUser=userId;
+    state.messageChannel=legacy.sb.channel(`global-driver-messages-${userId}`).on('postgres_changes',{event:'INSERT',schema:'public',table:'global_manifesto_mensagens',filter:`recipient_user_id=eq.${userId}`},payload=>notifyIncomingMessage(payload.new)).subscribe();
+  };
   const ensureDriverRealtime = () => {
-    const userId=legacy.perfil?.perfil==='motorista'?legacy.perfil.user_id:null;
-    if(!userId||!legacy.sb?.channel||state.driverChannelUser===userId)return;
-    if(state.driverChannel)legacy.sb.removeChannel?.(state.driverChannel);
-    state.driverChannelUser=userId;
-    state.driverChannel=legacy.sb.channel(`global-driver-deliveries-${userId}`).on('postgres_changes',{
-      event:'INSERT',schema:'public',table:'global_entregas',filter:`motorista_id=eq.${userId}`
-    },scheduleDriverRefresh).subscribe();
+    const userId=legacy.perfil?.perfil==='motorista'?legacy.perfil.user_id:null;if(!userId||!legacy.sb?.channel)return;
+    if(state.driverChannelUser!==userId){if(state.driverChannel)legacy.sb.removeChannel?.(state.driverChannel);state.driverChannelUser=userId;state.driverChannel=legacy.sb.channel(`global-driver-deliveries-${userId}`).on('postgres_changes',{event:'*',schema:'public',table:'global_entregas',filter:`motorista_id=eq.${userId}`},scheduleDriverRefresh).subscribe();}
+    ensureMessageRealtime();
   };
   const install = () => {
     addStyles();addPage();addNavigation();
@@ -906,42 +915,102 @@
   };
 
   // Admin and operations monitor; uses authorized existing GPS rows without fabricating positions.
-  const loadMonitoring = async () => {
-    if(legacy.perfil?.perfil!=='admin')return;
-    const data=await loadAllList();state.manifests=data.manifests;state.pending=data.pending_changes;state.listTruncated=data.truncated;
-    const active=state.manifests.filter((m)=>['planned','released','in_progress'].includes(m.status));
-    const detailRows=active.slice(0,250);const details=await mapLimit(detailRows,8,(m)=>invoke({action:'get',id:m.id}).catch(()=>null));
-    const valid=details.filter(Boolean);const detailsTruncated=active.length>detailRows.length;
-    const completedManifests=state.manifests.filter((m)=>m.status==='completed').length;
-    const completedInvoices=state.manifests.reduce((n,m)=>n+Number(m.entregas_concluidas||0),0);
-    const pendingInvoices=state.manifests.reduce((n,m)=>n+Math.max(0,Number(m.entregas_total||0)-Number(m.entregas_concluidas||0)),0);
-    const now=Date.now();let expiredForecasts=0,slaEvaluated=0,slaOnTime=0,slaRisk=0;
-    for(const d of valid){
-      const route=(d.routes||[]).find((r)=>r.status==='active');
-      const arrivals=new Map((route?.chegadas||[]).map((x)=>[x.stop_id,x]));
-      const stops=new Map((d.stops||[]).map((s)=>[s.id,s]));
-      for(const invoice of d.invoices||[]){
-        const stop=stops.get(invoice.parada_id);if(!stop)continue;
-        const bounds=[stop.janela_fim,stop.prazo_ate].filter(Boolean).map(Date.parse).filter(Number.isFinite);
-        if(!bounds.length)continue;
-        const cutoff=Math.min(...bounds);const arrival=arrivals.get(stop.id);
-        const completed=invoice.delivery_status==='entregue';
-        const time=completed?Date.parse(invoice.delivery_completed_at||''):Date.parse(arrival?.completion_at||'');
-        if(!Number.isFinite(time))continue;
-        slaEvaluated++;if(time<=cutoff)slaOnTime++;else slaRisk++;
-        if(!completed&&time<now)expiredForecasts++;
-      }
-    }
-    document.getElementById('gdMonitorStats').innerHTML=`<div><span>Programados</span><b>${state.manifests.filter((m)=>m.status==='planned').length}</b></div><div><span>Em andamento</span><b>${state.manifests.filter((m)=>['released','in_progress'].includes(m.status)).length}</b></div><div><span>Concluídos</span><b>${completedManifests}</b></div><div><span>NFs realizadas/pendentes</span><b>${completedInvoices}/${pendingInvoices}</b></div><div><span>Previsão vencida*</span><b>${expiredForecasts}</b></div><div><span>SLA estimado no prazo*</span><b>${slaOnTime}/${slaEvaluated}</b></div><div><span>Risco estimado*</span><b>${slaRisk}</b></div><div><span>Alterações para revisar</span><b>${state.pending.length}</b></div>`;
-    const list=document.getElementById('gdMonitorList');
-    const detailedIds=new Set(valid.map((d)=>d.manifest.id));
-    const detailCards=valid.map((d)=>{const route=(d.routes||[]).find((r)=>r.status==='active');const next=(route?.sequence||[]).find((sid)=>d.invoices.some((i)=>i.parada_id===sid&&i.delivery_status!=='entregue'));return `<div class="gd-card"><b>Manifesto ${esc(d.manifest.numero_manifesto)} · ${esc(d.manifest.status)}</b><p>${esc(d.manifest.motorista_nome||'')} · ${d.invoices.filter((i)=>i.delivery_status==='entregue').length}/${d.invoices.length} NFs concluídas</p><p>Próxima parada: ${esc(d.stops.find((s)=>s.id===next)?.destinatario||'—')} · versão ${esc(route?.versao||0)}</p><p>${d.changes.length} alterações · ${d.changes.filter((x)=>x.status==='pending_approval').length} pendentes de aprovação</p><span class="gd-tag ${route?.trafego_considerado?'ok':'warn'}">${route?.trafego_considerado?'estimativa com tráfego variável':'sem informação de tráfego'}</span><button class="btn ghost" data-gd-monitor-manifest="${esc(d.manifest.id)}">Ver mapa e detalhes</button></div>`;}).join('');
-    const summaryCards=state.manifests.filter((m)=>!detailedIds.has(m.id)).map((m)=>`<div class="gd-card"><b>Manifesto ${esc(m.numero_manifesto)} · ${esc(m.status)}</b><p>${esc(m.motorista_nome||'')} · ${Number(m.entregas_concluidas||0)}/${Number(m.entregas_total||0)} NFs concluídas</p></div>`).join('');
-    const monitorWarning=(state.listTruncated||detailsTruncated)?`<div class="gd-alert">${state.listTruncated?'Resumo limitado aos primeiros 5.000 registros. ':''}${detailsTruncated?'Mapa, previsões e cálculos detalhados carregados para até 250 manifestos ativos.':''}</div>`:'';
-    list.innerHTML=`${monitorWarning}${detailCards}${summaryCards}`||'<div class="gd-empty">Sem manifestos.</div>';
-    if(!state.manifests.length)list.innerHTML='<div class="gd-empty">Sem manifestos.</div>';
-    list.querySelectorAll('[data-gd-monitor-manifest]').forEach((b)=>b.addEventListener('click',async()=>{const d=valid.find((x)=>x.manifest.id===b.dataset.gdMonitorManifest);if(!d)return;const route=(d.routes||[]).find((r)=>r.status==='active');const card=b.closest('.gd-card');if(!card)return;let gps='';const ids=d.invoices.map((i)=>i.entrega_id).filter(Boolean);if(ids.length){const {data:g}=await legacy.sb.from('global_rota_monitoramento').select('entrega_id,latitude,longitude,atualizado_em').in('entrega_id',ids);gps=g||[];}const target=document.getElementById('gdMonitorMap');target.dataset.manifestId=d.manifest.id;drawMap('gdMonitorMap',route?{sequence:route.sequencia,geometry:route.metricas?.geometry}:null,d.stops);gps.forEach((p)=>{const age=Date.now()-Date.parse(p.atualizado_em);if(Number.isFinite(Number(p.latitude))&&Number.isFinite(Number(p.longitude))){const marker=L.circleMarker([p.latitude,p.longitude],{radius:9,color:age<90000?'#167648':'#d97706',fillOpacity:.9}).addTo(state.monitorMap);marker.bindPopup(`${age<90000?'GPS recente':'GPS desatualizado'} · ${fmt(p.atualizado_em)}`);}});card.insertAdjacentHTML('beforeend',`<p>Última localização existente: ${gps.length?gps.map((x)=>fmt(x.atualizado_em)).join(', '):'nenhum ponto registrado para essas NFs'}. A posição pode estar desatualizada.</p>`);}));
+  const monitorTarget = (d) => {
+    const route=(d.routes||[]).find((r)=>r.status==='active');
+    const stopById=new Map((d.stops||[]).map((x)=>[String(x.id),x]));
+    const pending=(route?.sequencia||[]).map(String).find((id)=>(d.invoices||[]).some((i)=>String(i.parada_id)===id&&i.delivery_status!=='entregue'&&!i.attempt_failed));
+    const stop=stopById.get(pending)||null;
+    const arrival=(route?.chegadas||[]).find((x)=>String(x.stop_id)===String(stop?.id));
+    const commitment=[stop?.janela_fim,stop?.prazo_ate].filter(Boolean).map(Date.parse).filter(Number.isFinite).sort((a,b)=>a-b)[0]||null;
+    const provisional=!route||route.fonte==='manual_review'||route.metricas?.validation_status==='pending'||route.metricas?.provisional===true;
+    const eta=(!provisional&&arrival?.arrival_at)?Date.parse(arrival.arrival_at):null;
+    const gps=(state.monitorGps||[]).filter((g)=>(d.invoices||[]).some(i=>String(i.entrega_id)===String(g.entrega_id))).sort((a,b)=>Date.parse(b.atualizado_em)-Date.parse(a.atualizado_em))[0]||null;
+    const age=gps?Math.max(0,Date.now()-Date.parse(gps.atualizado_em)):Infinity;
+    const stale=!gps||!Number.isFinite(age)||age>Number(state.operationalSettings?.gps_stale_minutes||5)*60000;
+    const tolerance=Number(state.operationalSettings?.delay_tolerance_minutes||0)*60000;
+    const warn=Number(state.operationalSettings?.risk_warning_minutes||30)*60000;
+    let risk='gray';
+    if(d.manifest.status==='completed'){const evaluated=(d.invoices||[]).filter(i=>{const st=stopById.get(String(i.parada_id));return i.delivery_status==='entregue'&&i.delivery_completed_at&&[st?.janela_fim,st?.prazo_ate].some(Boolean);});const lateDone=evaluated.some(i=>{const st=stopById.get(String(i.parada_id));const due=[st?.janela_fim,st?.prazo_ate].filter(Boolean).map(Date.parse).filter(Number.isFinite).sort((a,b)=>a-b)[0];return due!==undefined&&Date.parse(i.delivery_completed_at)>due+tolerance;});risk=evaluated.length?(lateDone?'purple':'blue'):'gray';}
+    else if(!stale&&eta!==null&&commitment!==null) risk=eta>commitment+tolerance?'red':eta>=commitment-warn?'yellow':'green';
+    else if((d.invoices||[]).some(i=>i.delivery_status==='entregue'&&i.delivery_completed_at)) risk='blue';
+    return {route,stop,arrival,commitment,eta,provisional,gps,age,stale,risk};
   };
+  const monitorRiskLabel=(risk)=>({green:'No prazo previsto',yellow:'Risco de atraso',red:'Atraso previsto',blue:'Concluído no prazo observado',purple:'Concluído após prazo observado',gray:'Sem previsão ou GPS atual'}[risk]||'Sem previsão');
+  const buildMonitorTimeline=(d)=>{
+    const events=[];const m=d.manifest;
+    if(m.criado_em)events.push([m.criado_em,'Manifesto programado/importado']);
+    if(m.liberado_em)events.push([m.liberado_em,'Manifesto liberado ao motorista']);
+    if(m.iniciado_em)events.push([m.iniciado_em,'Viagem iniciada']);
+    for(const r of d.routes||[])if(r.status==='active'&&r.calculada_em)events.push([r.calculada_em,r.fonte==='manual_review'?'Sequência provisória registrada':'Rota calculada/validada']);
+    for(const a of d.timeline||[]){const name=({route_planned:'Rota calculada',manifest_released:'Manifesto liberado',manifest_started:'Viagem iniciada',reorder_requested:'Alteração de sequência solicitada',reorder_applied:'Sequência alterada',reorder_applied_with_warning:'Sequência alterada com alerta',reorder_approved:'Alteração aprovada',reorder_rejected:'Alteração rejeitada',delivery_attempt_failed:'Tentativa sem entrega registrada'})[a.evento]||a.evento;events.push([a.registrado_em,name]);}
+    for(const c of d.changes||[])events.push([c.criado_em,`Alteração de sequência: ${c.status}`]);
+    for(const i of d.invoices||[]){if(i.delivery_completed_at)events.push([i.delivery_completed_at,`NF ${i.numero_nf} baixada como entregue`]);if(i.attempt_failed_at)events.push([i.attempt_failed_at,`NF ${i.numero_nf}: tentativa sem entrega — ${i.attempt_failed_reason||'motivo não informado'}`]);}
+    return [...new Map(events.filter(x=>x[0]).map(x=>[`${x[0]}|${x[1]}`,x])).values()].sort((a,b)=>Date.parse(b[0])-Date.parse(a[0])).slice(0,100);
+  };
+  const renderMonitorMap=()=>{
+    const node=document.getElementById('gdMonitorMap');if(!node||!window.L)return;
+    if(state.monitorMap){state.monitorMap.remove();state.monitorMap=null;}
+    const map=L.map(node).setView([-23.4,-46.3],8);state.monitorMap=map;const layers=L.layerGroup().addTo(map);state.monitorLayer=layers;
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+    const bounds=[];const selected=state.monitorData.find(d=>String(d.manifest.id)===String(state.monitorSelected));
+    const rows=selected?[selected]:(state.monitorFiltered||state.monitorData).filter(d=>['released','in_progress'].includes(d.manifest.status));
+    for(const d of rows){const t=monitorTarget(d),color={green:'#16824b',yellow:'#e9a11b',red:'#d72d2d',blue:'#276bd1',purple:'#7b3fb2',gray:'#7b8490'}[t.risk]||'#7b8490';
+      const route=t.route;if(route?.metricas?.geometry?.encoded_polyline){const pts=decodePolyline(route.metricas.geometry.encoded_polyline);if(pts.length){L.polyline(pts,{color:'#f58220',weight:4,opacity:.55}).addTo(layers);bounds.push(...pts);}}
+      for(const stop of d.stops||[]){const lat=Number(stop.latitude),lng=Number(stop.longitude);if(Number.isFinite(lat)&&Number.isFinite(lng)){const pt=[lat,lng];bounds.push(pt);L.circleMarker(pt,{radius:5,color:'#30353a',fillColor:'#f58220',fillOpacity:.9}).addTo(layers).bindPopup(`${esc(d.manifest.numero_manifesto)} · ${esc(stop.destinatario)} · ${esc(stop.endereco)}`);}}
+      const gps=(state.monitorGps||[]).filter(g=>(d.invoices||[]).some(i=>String(i.entrega_id)===String(g.entrega_id))).sort((a,b)=>Date.parse(b.atualizado_em)-Date.parse(a.atualizado_em))[0];
+      if(gps&&Number.isFinite(Number(gps.latitude))&&Number.isFinite(Number(gps.longitude))){const pt=[Number(gps.latitude),Number(gps.longitude)];bounds.push(pt);L.circleMarker(pt,{radius:10,color,weight:3,fillColor:color,fillOpacity:.9}).addTo(layers).bindPopup(`${esc(d.manifest.motorista_nome||'Motorista')} · Manifesto ${esc(d.manifest.numero_manifesto)} · ${t.stale?'GPS desatualizado':'GPS recente'} · ${fmt(gps.atualizado_em)}`);}
+    }
+    if(bounds.length)map.fitBounds(bounds,{padding:[30,30],maxZoom:13});setTimeout(()=>map.invalidateSize(),100);
+  };
+  const applyMonitorFilters=()=>{
+    const list=document.getElementById('gdMonitorList');if(!list)return;
+    const q=(document.getElementById('gdFilterSearch')?.value||'').trim().toLocaleLowerCase('pt-BR');const driver=document.getElementById('gdFilterDriver')?.value||'';const from=document.getElementById('gdFilterDateFrom')?.value||'';const to=document.getElementById('gdFilterDateTo')?.value||'';const status=document.getElementById('gdFilterStatus')?.value||'';const risk=document.getElementById('gdFilterRisk')?.value||'';
+    const rows=state.monitorData.filter(d=>{const date=String(d.manifest.data_emissao||d.manifest.criado_em||'').slice(0,10);const t=monitorTarget(d);const hay=`${d.manifest.numero_manifesto} ${d.manifest.motorista_nome||''}`.toLocaleLowerCase('pt-BR');return(!q||hay.includes(q))&&(!driver||String(d.manifest.motorista_id)===driver)&&(!from||date>=from)&&(!to||date<=to)&&(!status||d.manifest.status===status)&&(!risk||t.risk===risk);});
+    if(state.monitorSelected&&!rows.some(d=>String(d.manifest.id)===String(state.monitorSelected)))state.monitorSelected=rows[0]?.manifest.id||null;state.monitorFiltered=rows;
+    list.innerHTML=rows.map(d=>{const t=monitorTarget(d),complete=d.invoices.filter(i=>i.delivery_status==='entregue').length;return `<button class="gd-monitor-card ${String(d.manifest.id)===String(state.monitorSelected)?'selected':''}" type="button" data-gd-monitor-select="${esc(d.manifest.id)}"><b>Manifesto ${esc(d.manifest.numero_manifesto)}</b><span>${esc(d.manifest.motorista_nome||'Motorista não identificado')} · ${esc(({planned:'Programado',released:'Liberado',in_progress:'Em viagem',completed:'Concluído'})[d.manifest.status]||d.manifest.status)}</span><span>${complete}/${d.invoices.length} NFs · ${esc(t.stop?.destinatario||'Próxima parada não disponível')}</span><span class="gd-risk ${t.risk}">${esc(monitorRiskLabel(t.risk))}</span><small>${t.gps?`GPS ${t.stale?'desatualizado':'recente'} · ${esc(fmt(t.gps.atualizado_em))}`:'Sem posição GPS registrada'}</small></button>`;}).join('')||'<div class="gd-empty">Nenhum manifesto corresponde aos filtros.</div>';
+    list.querySelectorAll('[data-gd-monitor-select]').forEach(b=>b.addEventListener('click',()=>{state.monitorSelected=b.dataset.gdMonitorSelect;applyMonitorFilters();renderMonitorMap();renderMonitorDetail();}));
+    renderMonitorMap();renderMonitorDetail();
+  };
+  const renderMonitorDetail=()=>{
+    const target=document.getElementById('gdMonitorDetail');if(!target)return;const d=state.monitorData.find(x=>String(x.manifest.id)===String(state.monitorSelected));if(!d){target.innerHTML='<div class="gd-empty">Selecione um motorista ou manifesto para ver rota e eventos registrados.</div>';return;}
+    const t=monitorTarget(d),timeline=buildMonitorTimeline(d);const notes=d.manifest.observacoes_originais||'Sem observações registradas.';const completed=d.invoices.filter(i=>i.delivery_status==='entregue');
+    target.innerHTML=`<div class="gd-monitor-detail-head"><h2>${esc(d.manifest.motorista_nome||'Motorista')} · Manifesto ${esc(d.manifest.numero_manifesto)}</h2><span class="gd-risk ${t.risk}">${esc(monitorRiskLabel(t.risk))}</span></div><div class="gd-monitor-facts"><div>GPS: ${t.gps?`${t.stale?'desatualizado':'recente'} · ${esc(fmt(t.gps.atualizado_em))}`:'indisponível'}</div><div>Próxima parada: ${esc(t.stop?.destinatario||'—')}</div><div>Localização: ${t.gps?`${esc(t.gps.latitude)}, ${esc(t.gps.longitude)}`:'não registrada'}</div><div>Previsão: ${t.eta!==null?esc(fmt(new Date(t.eta).toISOString())):'indisponível (sem rota validada/ETA)'}</div><div>Velocidade, rumo, tempo parado e percurso histórico: não persistidos.</div><div>Distância restante: indisponível (o sistema só persiste a distância total da rota)</div><div>Agendamento/prazo: ${t.stop?esc(fmt(t.stop.janela_fim||t.stop.prazo_ate)):'—'}</div></div>${t.provisional?'<div class="gd-alert">Rota pendente de validação. Não há ETA exibida.</div>':''}<div class="gd-toolbar"><button class="btn orange" data-gd-monitor-message="${esc(d.manifest.id)}">Mensagens (${esc(d.manifest.numero_manifesto)})</button></div><h3>Observações operacionais</h3><div class="gd-observations">${highlightOperationalNotes(notes)}</div><h3>Timeline (somente eventos registrados)</h3><ol class="gd-monitor-timeline">${timeline.map(([at,label])=>`<li><time>${esc(fmt(at))}</time> ${esc(label)}</li>`).join('')||'<li>Sem eventos registrados.</li>'}</ol><h3>Entregas</h3><p>${completed.length} entregues · ${d.invoices.length-completed.length} pendentes.</p>`;
+    target.querySelector('[data-gd-monitor-message]')?.addEventListener('click',()=>manageConversation(d.manifest.id).catch(showError));
+  };
+  const loadMonitoring=async()=>{
+    if(legacy.perfil?.perfil!=='admin'||state.monitorBusy)return;state.monitorBusy=true;await loadOperationalSettings().catch(()=>{});
+    try{
+      const data=await loadAllList();state.manifests=data.manifests;state.pending=data.pending_changes;
+      const visible=data.manifests.filter(m=>['planned','released','in_progress','completed'].includes(m.status));const active=visible.filter(m=>['released','in_progress'].includes(m.status));
+      const details=await mapLimit(visible.slice(0,250),8,m=>invoke({action:'get',id:m.id}).catch(()=>null));state.monitorData=details.filter(Boolean);const activeDetails=state.monitorData.filter(d=>['released','in_progress'].includes(d.manifest.status));const ids=[...new Set(activeDetails.flatMap(d=>d.invoices.map(i=>i.entrega_id).filter(Boolean)))];const chunks=[];for(let i=0;i<ids.length;i+=400)chunks.push(ids.slice(i,i+400));const gpsBatches=await mapLimit(chunks,4,async chunk=>{const {data:batch,error}=await legacy.sb.from('global_rota_monitoramento').select('entrega_id,latitude,longitude,atualizado_em').in('entrega_id',chunk);if(error){console.warn('Monitor GPS:',error.message);return [];}return batch||[];});state.monitorGps=gpsBatches.flat();
+      const allInvoices=state.monitorData.flatMap(d=>d.invoices.map(i=>({d,i})));const done=allInvoices.filter(x=>x.i.delivery_status==='entregue');const pending=allInvoices.length-done.length;const late=Number(state.operationalSettings?.delay_tolerance_minutes||0)*60000;let otd=0,otdEval=0,forecast=0,forecastEval=0,lateCount=0;const now=Date.now();
+      for(const {d,i} of allInvoices){const stop=d.stops.find(s=>String(s.id)===String(i.parada_id));const bound=[stop?.janela_fim,stop?.prazo_ate].filter(Boolean).map(Date.parse).filter(Number.isFinite).sort((a,b)=>a-b)[0];if(bound&&i.delivery_status==='entregue'&&i.delivery_completed_at){otdEval++;if(Date.parse(i.delivery_completed_at)<=bound+late)otd++;}const t=monitorTarget(d);if(bound&&i.delivery_status!=='entregue'&&!t.provisional){const route=(d.routes||[]).find(r=>r.status==='active');const eta=(route?.chegadas||[]).find(a=>String(a.stop_id)===String(stop?.id))?.arrival_at;if(eta){forecastEval++;if(Date.parse(eta)<=bound+late&&Date.parse(eta)>=now)forecast++;else lateCount++;}}}
+      const staleCount=active.filter(d=>monitorTarget(d).stale).length;const program=data.manifests.filter(m=>m.status==='planned').length;const completed=visible.filter(m=>m.status==='completed').length;
+      document.getElementById('gdMonitorStats').innerHTML=`<div><span>Programados</span><b>${program}</b></div><div><span>Em viagem</span><b>${active.filter(m=>m.status==='in_progress').length}</b></div><div><span>Concluídos</span><b>${completed}</b></div><div><span>NFs entregues / pendentes</span><b>${done.length} / ${pending}</b></div><div><span>Risco/atraso previsto</span><b>${lateCount}</b></div><div><span>GPS sem atualização</span><b>${staleCount}</b></div><div><span>OTD realizado*</span><b>${otd}/${otdEval}</b></div><div><span>Previsão de compromisso*</span><b>${forecast}/${forecastEval}</b></div>`;
+      const select=document.getElementById('gdFilterDriver');const current=select.value;const drivers=[...new Map(visible.map(m=>[m.motorista_id,m.motorista_nome]).filter(x=>x[0])).entries()];select.innerHTML='<option value="">Todos os motoristas</option>'+drivers.map(([id,name])=>`<option value="${esc(id)}">${esc(name||id)}</option>`).join('');select.value=current;
+      document.querySelectorAll('.gd-monitor-warning').forEach(x=>x.remove());if(data.truncated||visible.length>250)document.getElementById('gdMonitorList').insertAdjacentHTML('beforebegin',`<div class="gd-monitor-warning gd-alert">${data.truncated?'Há mais de 5.000 registros; os resumos administrativos estão limitados. ':''}${visible.length>250?'Detalhes e eventos foram carregados para até 250 manifestos recentes.':''}</div>`);
+      if(!state.monitorSelected||!state.monitorData.some(d=>String(d.manifest.id)===String(state.monitorSelected)))state.monitorSelected=state.monitorData.find(d=>active.some(m=>m.id===d.manifest.id))?.manifest.id||null;
+      applyMonitorFilters();renderMonitorDetail();
+    }finally{state.monitorBusy=false;}
+  };
+  const manageConversation=async(manifestId)=>{
+    const list=await invoke({action:'list-messages',manifest_id:manifestId});const msgs=list.messages||[];const current=legacy.perfil?.user_id;const unread=msgs.filter(m=>m.recipient_user_id===current&&!m.read_at);
+    for(const m of unread)await invoke({action:'read-message',manifest_id:manifestId,message_id:m.id});
+    const display=msgs.slice(-20).map(m=>`${m.sender_user_id===current?'Você':'Outra parte'} · ${fmt(m.created_at)}${m.read_at?' · lida':''}\n${m.body}`).join('\n\n')||'Ainda não há mensagens nesta viagem.';
+    alert(display);
+    if(!confirm('Enviar uma resposta? Confirme somente se estiver parado em local seguro.'))return;
+    const body=prompt('Mensagem para esta viagem (máximo 1.000 caracteres):');if(body===null||!body.trim())return;
+    await invoke({action:'send-message',manifest_id:manifestId,body:body.trim(),safe_to_message:true});
+    alert('Mensagem enviada. A entrega depende de conexão e notificações ativas no dispositivo.');
+  };
+  const startMonitorUpdates=()=>{
+    if(state.monitorTimer)clearInterval(state.monitorTimer);state.monitorTimer=setInterval(()=>{if(document.visibilityState==='visible'&&document.getElementById('gdMonitor')&&!document.getElementById('gdMonitor').classList.contains('hidden'))loadMonitoring().catch(showError);},45000);
+    if(legacy.sb?.channel&&!state.monitorChannel)state.monitorChannel=legacy.sb.channel('gd-control-tower-deliveries').on('postgres_changes',{event:'*',schema:'public',table:'global_entregas'},()=>{if(document.visibilityState==='visible')loadMonitoring().catch(showError);}).subscribe();
+    document.getElementById('gdMonitorRefresh')?.addEventListener('click',()=>loadMonitoring().catch(showError));
+    ['gdFilterSearch','gdFilterDriver','gdFilterDateFrom','gdFilterDateTo','gdFilterStatus','gdFilterRisk'].forEach(id=>document.getElementById(id)?.addEventListener('input',applyMonitorFilters));
+  };
+
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',startMonitorUpdates,{once:true});else startMonitorUpdates();
 
   // Expose only the safe UI hooks needed by the legacy app.
   window.GlobalDriverManifestos={renderDriverHome:()=>refreshDriver(),refresh:()=>legacy.perfil?.perfil==='admin'?loadAdminData():refreshDriver(),onShow:openPageHandler,isCurrentManifestDelivery:(deliveryId)=>{const saved=readActiveTrip();const detail=saved&&detailForManifest(saved.manifest_id);return Boolean(saved&&String(saved.current_delivery_id)===String(deliveryId)&&detail?.invoices?.some((invoice)=>String(invoice.entrega_id)===String(deliveryId)&&invoice.delivery_status!=='entregue'&&!invoice.attempt_failed));},onDeliverySaved:async(deliveryId)=>{const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(deliveryId))return false;return handleTripOutcome(saved.manifest_id,deliveryId);},onDeliveryAttemptFailed:async(deliveryId)=>{const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(deliveryId)||!detailForManifest(saved.manifest_id))return false;await recordTripFailure(saved.manifest_id,deliveryId);return true;}};
