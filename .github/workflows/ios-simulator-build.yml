@@ -13,9 +13,15 @@ concurrency:
 jobs:
   ios-simulator:
     name: Test and compile iOS simulator app (unsigned)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
+      - name: Report Apple toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks
+
       - name: Checkout native application source
         uses: actions/checkout@v4
         with:
