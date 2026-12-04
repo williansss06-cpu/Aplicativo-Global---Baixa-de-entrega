@@ -306,7 +306,7 @@ public class GlobalDriverBackgroundLocationPlugin: CAPPlugin, CAPBridgedPlugin, 
         NotificationCenter.default.removeObserver(self)
     }
 
-    @objc public func requestPermissions(_ call: CAPPluginCall) {
+    @objc public override func requestPermissions(_ call: CAPPluginCall) {
         let status = locationManager.authorizationStatus
         if status == .authorizedAlways {
             call.resolve(["foreground": true, "background": true])
