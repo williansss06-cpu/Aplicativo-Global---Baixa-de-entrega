@@ -10,9 +10,9 @@
   const state = {
     manifests: [], pending: [], details: new Map(), active: null, form: null, invoices: [], rules: [],
     file: null, fileHash: '', fileUrl: '', route: null, routeId: null, sequence: [],
-    driverManifests: [], completedManifestLinks: [], driverBusy: false, driverDataLoaded: false, driverLoadError: '', driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null, monitorData: [], monitorGps: [], monitorLastValidGps: new Map(), monitorSelected: null, monitorTimer: null, monitorGpsTimer: null, monitorClockTimer: null, monitorChannel: null, monitorBusy: false, monitorRefreshQueued: false, monitorRefreshedAt: null, messageChannel: null, messageChannelUser: null,
-    messageRows: new Map(), unreadByManifest: new Map(), messageRecoveryBusy: false, messageRecoveryLastAt: 0, messagePollTimer: null, messageToastTimer: null, messagePanelManifest: null, messagePanelSafe: false, messagePanelSendAllowed: false, messageSeenObserver: null, messageAudioContext: null,
-    operationalSettings: null, settingsLoaded: false, settingsLoading: null, completionBusy: false, activeTrip: null, autoGroupedInvoiceCount: 0
+    driverManifests: [], completedManifestLinks: [], driverBusy: false, driverRefreshPending: false, driverDataLoaded: false, driverLoadError: '', driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null, monitorData: [], monitorGps: [], monitorLastValidGps: new Map(), monitorSelected: null, monitorTimer: null, monitorGpsTimer: null, monitorClockTimer: null, monitorChannel: null, monitorBusy: false, monitorRefreshQueued: false, monitorRefreshedAt: null, messageChannel: null, messageChannelUser: null,
+    messageRows: new Map(), unreadByManifest: new Map(), alertedMessageIds: new Set(), messageRecoveryBusy: false, messageRecoveryLastAt: 0, messagePollTimer: null, messageToastTimer: null, messagePanelManifest: null, messagePanelSafe: false, messagePanelSendAllowed: false, messageSeenObserver: null, messageAudioContext: null,
+    operationalSettings: null, settingsLoaded: false, settingsLoading: null, completionBusy: false, activeTrip: null, autoGroupedInvoiceCount: 0, resumeAfterForeground: false, resumeRequestVersion: 0, wasHidden: false
   };
   const esc = (value = '') => String(value).replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[m]));
   const uuid = () => crypto.randomUUID();
@@ -709,7 +709,8 @@
   };
 
   const refreshDriver = async () => {
-    if(legacy.perfil?.perfil!=='motorista'||state.driverBusy)return;
+    if(legacy.perfil?.perfil!=='motorista')return;
+    if(state.driverBusy){state.driverRefreshPending=true;return;}
     state.driverBusy=true;
     try{
       const listed=await loadAllList();
@@ -728,8 +729,9 @@
         }
       }
       renderDriverCards();
+      if(state.resumeAfterForeground){const requestedVersion=state.resumeRequestVersion;await resumeSavedActiveTrip();if(requestedVersion===state.resumeRequestVersion)state.resumeAfterForeground=false;}
       await recoverPendingMessages(true);
-    }catch(error){console.warn('Manifestos do motorista:',error.message);state.driverLoadError='Não foi possível carregar os manifestos. Atualize a tela ou solicite apoio à central; as NFs não foram exibidas como avulsas para evitar duplicidade.';renderDriverCards();}finally{state.driverBusy=false;}
+    }catch(error){console.warn('Manifestos do motorista:',error.message);state.driverLoadError='Não foi possível carregar os manifestos. Atualize a tela ou solicite apoio à central; as NFs não foram exibidas como avulsas para evitar duplicidade.';renderDriverCards();}finally{state.driverBusy=false;if(state.driverRefreshPending){state.driverRefreshPending=false;setTimeout(()=>refreshDriver(),0);}}
   };
 
   const openTripNavigation = async (detail,trip,invoice) => {
@@ -762,6 +764,22 @@
     pauseOtherActiveTrip(manifestId);
     if(savedInvoice&&savedInvoice.parada_id===invoice.parada_id&&typeof window.iniciarBaixa==='function'&&saved?.resume_proof===true){window.iniciarBaixa(invoice.entrega_id);return;}
     await openTripNavigation(detail,trip,invoice);
+  };
+  const resumeSavedActiveTrip = async () => {
+    if(legacy.perfil?.perfil!=='motorista'||document.visibilityState!=='visible')return false;
+    const saved=readActiveTrip();
+    if(!saved||saved.paused!==false)return false;
+    const detail=state.driverManifests.find((item)=>String(item.manifest?.id)===String(saved.manifest_id));
+    if(!detail||detail.manifest?.status!=='in_progress')return false;
+    const trip=tripForDetail(detail);
+    const savedInvoice=detail.invoices.find((item)=>String(item.entrega_id)===String(saved.current_delivery_id));
+    const invoice=savedInvoice&&savedInvoice.delivery_status!=='entregue'&&!savedInvoice.attempt_failed?savedInvoice:currentPendingInvoice(trip);
+    if(!invoice)return false;
+    const routePage=document.getElementById('rotaIntegrada');
+    const sameVisibleRoute=routePage&&!routePage.classList.contains('hidden')&&typeof rotaAtual!=='undefined'&&String(rotaAtual?.id)===String(invoice.entrega_id)&&typeof navAtiva!=='undefined'&&navAtiva;
+    if(sameVisibleRoute)return false;
+    await resumeDriverTrip(saved.manifest_id);
+    return true;
   };
   const pauseDriverTrip = (manifestId) => {
     const saved=readActiveTrip(manifestId)||{};saveActiveTrip({...saved,manifest_id:manifestId,paused:true});
@@ -875,6 +893,9 @@
   };
   const notifyIncomingMessage=(row)=>{
     if(!row||!isIncomingMessage(row))return;
+    const alertKey=`${row.manifesto_id}:${row.id}`;
+    if(state.alertedMessageIds.has(alertKey))return;
+    state.alertedMessageIds.add(alertKey);
     playMessageAlert();
     if(document.visibilityState==='hidden'&&'Notification' in window&&Notification.permission==='granted')try{new Notification('Nova mensagem · Global Driver',{body:'Mensagem recebida. Consulte somente quando estiver parado em local seguro.',tag:`gd-msg-${row.manifesto_id}`,data:{manifestId:row.manifesto_id}});}catch(_){}
     showMessageToast(row.manifesto_id,{canOpen:true});
@@ -899,7 +920,7 @@
     if(!legacy.perfil?.user_id||state.messageRecoveryBusy)return;
     const now=Date.now();if(!force&&now-state.messageRecoveryLastAt<30000)return;
     state.messageRecoveryBusy=true;state.messageRecoveryLastAt=now;
-    try{const pending=await refreshUnreadCounts();await mapLimit(pending,6,(message)=>acknowledgeMessageReceived(message));if(state.messagePanelManifest&&state.messagePanelSafe){const rows=await loadConversationMessages(state.messagePanelManifest);mergeMessageRows(state.messagePanelManifest,rows);await mapLimit(rows.filter((message)=>messageCanBeReadHere(message)&&!message.received_at),6,(message)=>acknowledgeMessageReceived(message));}}
+    try{const pending=await refreshUnreadCounts();for(const message of pending)notifyIncomingMessage(message);await mapLimit(pending,6,(message)=>acknowledgeMessageReceived(message));if(state.messagePanelManifest&&state.messagePanelSafe){const rows=await loadConversationMessages(state.messagePanelManifest);mergeMessageRows(state.messagePanelManifest,rows);await mapLimit(rows.filter((message)=>messageCanBeReadHere(message)&&!message.received_at),6,(message)=>acknowledgeMessageReceived(message));}}
     catch(error){console.warn('Recuperação de mensagens pendentes:',error.message);}
     finally{state.messageRecoveryBusy=false;}
   };
@@ -1013,9 +1034,11 @@
     document.getElementById('gdRefresh')?.addEventListener('click',()=>loadAdminData().catch(showError));
     document.getElementById('gdCloseReorder')?.addEventListener('click',closeReorder);
     const originalShow=window.show;
-    if(typeof originalShow==='function')window.show=function(id,button){originalShow(id,button);openPageHandler(id);};
+    if(typeof originalShow==='function')window.show=function(id,button){const routePage=document.getElementById('rotaIntegrada');if(id!=='rotaIntegrada'&&routePage&&!routePage.classList.contains('hidden')){const saved=readActiveTrip();if(saved&&saved.paused===false)saveActiveTrip({...saved,paused:true});}originalShow(id,button);openPageHandler(id);};
+    const originalLogout=window.sair;
+    if(typeof originalLogout==='function')window.sair=async function(...args){const saved=readActiveTrip();if(saved&&saved.paused===false){saveActiveTrip({...saved,paused:true,logout_at:new Date().toISOString()});showMessage('Viagem preservada para retomada após o próximo login. O evento de logout não é enviado à Torre nesta versão.','gd-alert');}return originalLogout.apply(this,args);};
     const originalRender=window.renderEntregas;
-    if(typeof originalRender==='function')window.renderEntregas=function(){originalRender();if(legacy.perfil?.perfil==='motorista'){ensureDriverRealtime();renderDriverCards();refreshDriver();}};
+    if(typeof originalRender==='function')window.renderEntregas=function(){originalRender();if(legacy.perfil?.perfil==='motorista'){state.resumeAfterForeground=true;state.resumeRequestVersion++;ensureDriverRealtime();renderDriverCards();refreshDriver();}};
     const originalNavToggle=window.ativarNav;
     if(typeof originalNavToggle==='function')window.ativarNav=function(...args){const result=originalNavToggle.apply(this,args);const saved=readActiveTrip();if(saved)saveActiveTrip({...saved,paused:!legacy.navigationActive});if(legacy.navigationActive)lockDriverConversation();return result;};
     const originalCloseRoute=window.fecharRota;
@@ -1023,12 +1046,20 @@
     const originalOpenRoute=window.abrirRotaEntrega;
     if(typeof originalOpenRoute==='function')window.abrirRotaEntrega=async function(id,...args){const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(id)){document.getElementById('gdTripRouteNotes')?.remove();document.getElementById('gdTripRouteControls')?.remove();}return originalOpenRoute.call(this,id,...args);};
     if(legacy.perfil?.perfil==='admin'){addNavigation();}
-    if(legacy.perfil?.perfil==='motorista'){ensureDriverRealtime();refreshDriver();}
+    if(legacy.perfil?.perfil==='motorista'){state.resumeAfterForeground=true;state.resumeRequestVersion++;ensureDriverRealtime();refreshDriver();}
     document.getElementById('gdNavMessages')?.addEventListener('click',()=>{const button=document.getElementById('gdNavMessages'),id=button?.dataset.gdNavMessage||readActiveTrip()?.manifest_id;if(id)manageConversation(id).catch((error)=>{const status=document.getElementById('gdConversationStatus');if(status)status.textContent=error.message;});else showMessage('Nenhuma conversa de manifesto disponível.','gd-alert');});
     const primeMessageAudio=()=>{try{const AudioContextClass=window.AudioContext||window.webkitAudioContext;if(AudioContextClass&&!state.messageAudioContext)state.messageAudioContext=new AudioContextClass();if(state.messageAudioContext?.state==='suspended')state.messageAudioContext.resume().catch(()=>{});}catch(_){}};
     document.addEventListener('pointerdown',primeMessageAudio,{once:true,passive:true});
-    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){if(legacy.perfil?.perfil==='motorista')scheduleDriverRefresh();recoverPendingMessages(true);}});
-    window.addEventListener('online',()=>recoverPendingMessages(true));
+    document.addEventListener('visibilitychange',()=>{
+      if(document.visibilityState==='hidden'){state.wasHidden=true;return;}
+      if(!state.wasHidden)return;
+      state.wasHidden=false;
+      if(legacy.perfil?.perfil==='motorista'){state.resumeAfterForeground=true;state.resumeRequestVersion++;scheduleDriverRefresh();refreshDriver();}
+      recoverPendingMessages(true);
+    });
+    window.addEventListener('pageshow',(event)=>{if(event.persisted&&legacy.perfil?.perfil==='motorista'){state.resumeAfterForeground=true;state.resumeRequestVersion++;refreshDriver();}});
+    window.addEventListener('offline',()=>{const routePage=document.getElementById('rotaIntegrada');if(routePage&&!routePage.classList.contains('hidden'))window.mensagemRota?.('Sem conexão informada pelo dispositivo. A posição salva pela central permanece válida; esta versão web não armazena pontos GPS offline.');else showMessage('Sem conexão informada pelo dispositivo. O checkpoint do manifesto foi preservado; coordenadas offline não são enfileiradas na versão web.','gd-alert');});
+    window.addEventListener('online',()=>{if(legacy.perfil?.perfil==='motorista'){state.resumeAfterForeground=true;state.resumeRequestVersion++;refreshDriver();}recoverPendingMessages(true);});
   };
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else install();
 

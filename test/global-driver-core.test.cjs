@@ -199,6 +199,26 @@ test('endereço da parada no manifesto prevalece sobre o endereço individual da
   assert.deepEqual(core.manifestRouteLocation(invoice, null), { address: 'ENDEREÇO CADASTRAL DA NF', city: 'Santos', state: 'RJ' });
 });
 
+test('gera links universais oficiais para Waze e Google Maps com destino por coordenadas válidas', () => {
+  const waze = core.externalNavigationUrl('waze', 'Rua A, São Paulo/SP', [-23.55, -46.63]);
+  const maps = core.externalNavigationUrl('google_maps', 'Rua A, São Paulo/SP', [-23.55, -46.63]);
+  assert.equal(waze, 'https://waze.com/ul?ll=-23.55%2C-46.63&navigate=yes&utm_source=global_driver');
+  assert.equal(maps, 'https://www.google.com/maps/dir/?api=1&destination=-23.55%2C-46.63&travelmode=driving');
+});
+
+test('links externos usam endereço quando coordenadas são inválidas ou 0,0', () => {
+  const address = 'Rua A, 10, Guarulhos/SP';
+  assert.equal(core.externalNavigationUrl('waze', address, [0, 0]), `https://waze.com/ul?q=${encodeURIComponent(address)}&navigate=yes&utm_source=global_driver`);
+  assert.equal(core.externalNavigationUrl('google_maps', address, [91, 181]), `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(address)}&travelmode=driving`);
+  assert.equal(core.externalNavigationUrl('waze', address, ['x', null]), `https://waze.com/ul?q=${encodeURIComponent(address)}&navigate=yes&utm_source=global_driver`);
+});
+
+test('links externos não são gerados sem destino nem para provedores desconhecidos', () => {
+  assert.equal(core.externalNavigationUrl('waze', '', null), null);
+  assert.equal(core.externalNavigationUrl('google_maps', '   ', [0, 0]), null);
+  assert.equal(core.externalNavigationUrl('unknown', 'Rua A', [-23.5, -46.6]), null);
+});
+
 test('ao recarregar o manifesto, o editor usa a parada vinculada à NF como localização', () => {
   const editor = fs.readFileSync(path.join(__dirname, '..', 'global-driver-manifests.js'), 'utf8');
   assert.match(editor, /core\.manifestRouteLocation\(i,stops\.get\(i\.parada_id\)\)/);

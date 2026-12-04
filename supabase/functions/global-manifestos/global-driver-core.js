@@ -14,6 +14,24 @@
     const state = manifestStop ? (manifestStop.state ?? manifestStop.uf) : (invoice?.state ?? invoice?.uf);
     return { address: clean(address), city: clean(city), state: clean(state).toUpperCase() };
   }
+  function externalNavigationUrl(provider, destination, coordinates) {
+    const target = clean(destination);
+    const point = Array.isArray(coordinates) && coordinates.length >= 2
+      ? [Number(coordinates[0]), Number(coordinates[1])]
+      : null;
+    const validPoint = point && point.every(Number.isFinite)
+      && point[0] >= -90 && point[0] <= 90 && point[1] >= -180 && point[1] <= 180
+      && !(point[0] === 0 && point[1] === 0);
+    if (provider === 'waze') {
+      if (validPoint) return `https://waze.com/ul?ll=${encodeURIComponent(`${point[0]},${point[1]}`)}&navigate=yes&utm_source=global_driver`;
+      return target ? `https://waze.com/ul?q=${encodeURIComponent(target)}&navigate=yes&utm_source=global_driver` : null;
+    }
+    if (provider === 'google_maps') {
+      const query = validPoint ? `${point[0]},${point[1]}` : target;
+      return query ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(query)}&travelmode=driving` : null;
+    }
+    return null;
+  }
   const preserveLines = (value) => String(value || '').replace(/\r\n?/g, '\n').split('\n').map((line) => line.replace(/[\t ]+/g, ' ').trim()).join('\n').trim();
   const pad = (n) => String(n).padStart(2, '0');
 
@@ -865,5 +883,5 @@
     return scope === 'manifesto';
   }
 
-  return Object.freeze({ fold, clean, manifestRouteLocation, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid });
+  return Object.freeze({ fold, clean, manifestRouteLocation, externalNavigationUrl, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid });
 });
