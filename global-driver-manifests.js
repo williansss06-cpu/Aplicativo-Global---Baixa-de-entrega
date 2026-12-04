@@ -10,7 +10,7 @@
   const state = {
     manifests: [], pending: [], details: new Map(), active: null, form: null, invoices: [], rules: [],
     file: null, fileHash: '', fileUrl: '', route: null, routeId: null, sequence: [],
-    driverManifests: [], completedManifestLinks: [], driverBusy: false, driverDataLoaded: false, driverLoadError: '', driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null, monitorData: [], monitorGps: [], monitorSelected: null, monitorTimer: null, monitorChannel: null, monitorBusy: false, messageChannel: null, messageChannelUser: null,
+    driverManifests: [], completedManifestLinks: [], driverBusy: false, driverDataLoaded: false, driverLoadError: '', driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null, monitorData: [], monitorGps: [], monitorLastValidGps: new Map(), monitorSelected: null, monitorTimer: null, monitorGpsTimer: null, monitorClockTimer: null, monitorChannel: null, monitorBusy: false, monitorRefreshQueued: false, monitorRefreshedAt: null, messageChannel: null, messageChannelUser: null,
     operationalSettings: null, settingsLoaded: false, settingsLoading: null, completionBusy: false, activeTrip: null, autoGroupedInvoiceCount: 0
   };
   const esc = (value = '') => String(value).replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[m]));
@@ -58,7 +58,7 @@
   };
   const addStyles = () => {
     if (!document.querySelector('link[data-global-driver-manifest-css]')) {
-      const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'global-driver-manifests.css'; link.dataset.globalDriverManifestCss = '1'; document.head.append(link);
+      const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'global-driver-manifests.css?v=gps-fix-20261204'; link.dataset.globalDriverManifestCss = '1'; document.head.append(link);
     }
   };
   const addPage = () => {
@@ -825,6 +825,11 @@
   };
   const install = () => {
     addStyles();addPage();addNavigation();
+    const monitorStats=document.getElementById('gdMonitorStats');
+    if(monitorStats&&!document.getElementById('gdMonitorCentralUpdate'))monitorStats.insertAdjacentHTML('afterend','<div id="gdMonitorCentralUpdate" class="gd-monitor-central-update">Última atualização da central: ainda não recebida.</div>');
+    const monitorNote=document.querySelector('#gdMonitor .gd-muted');
+    if(monitorNote&&!monitorNote.textContent.includes('Sinal de GPS: verde até 30 s'))monitorNote.textContent+=' Sinal de GPS: verde até 30 s, amarelo acima de 30 s até 60 s e vermelho acima de 60 s. A última posição válida permanece no mapa mesmo sem comunicação atual.';
+    const grayRiskOption=document.querySelector('#gdFilterRisk option[value="gray"]');if(grayRiskOption)grayRiskOption.textContent='Sem previsão de chegada';
     document.getElementById('gdNew')?.addEventListener('click',()=>newManifest().catch(showError));
     document.getElementById('gdRefresh')?.addEventListener('click',()=>loadAdminData().catch(showError));
     document.getElementById('gdCloseReorder')?.addEventListener('click',closeReorder);
@@ -915,6 +920,46 @@
   };
 
   // Admin and operations monitor; uses authorized existing GPS rows without fabricating positions.
+  const parseMonitorCoordinate=(value,min,max)=>{
+    if((typeof value!=='number'&&typeof value!=='string')||(typeof value==='string'&&!value.trim()))return null;
+    const parsed=Number(value);return Number.isFinite(parsed)&&parsed>=min&&parsed<=max?parsed:null;
+  };
+  const monitorGeoPoint=(latitude,longitude)=>{
+    const lat=parseMonitorCoordinate(latitude,-90,90),lng=parseMonitorCoordinate(longitude,-180,180);
+    return lat===null||lng===null||(lat===0&&lng===0)?null:[lat,lng];
+  };
+  const monitorTimestampMs=(value)=>typeof value==='string'&&value.trim()?Date.parse(value):NaN;
+  const monitorTimestampLabel=(value)=>{const ms=monitorTimestampMs(value);return Number.isFinite(ms)?new Date(ms).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'medium'}):'Horário indisponível';};
+  const monitorElapsedLabel=(value,now=Date.now())=>{
+    const timestamp=monitorTimestampMs(value);if(!Number.isFinite(timestamp))return value?'Tempo sem comunicação indisponível':'Sem comunicação';
+    const seconds=Math.floor(Math.max(0,now-timestamp)/1000);
+    if(seconds<60)return `há ${seconds} s`;
+    if(seconds<3600)return `há ${Math.floor(seconds/60)} min ${seconds%60} s`;
+    if(seconds<86400)return `há ${Math.floor(seconds/3600)} h ${Math.floor(seconds%3600/60)} min`;
+    return `há ${Math.floor(seconds/86400)} d ${Math.floor(seconds%86400/3600)} h`;
+  };
+  const gpsSignalInfo=(gps,now=Date.now())=>{
+    if(!gps)return {color:'red',label:'Sem localização GPS válida',age:Infinity,elapsed:'Sem comunicação'};
+    const timestamp=monitorTimestampMs(gps.atualizado_em);
+    if(!Number.isFinite(timestamp))return {color:'red',label:'Horário da posição indisponível',age:Infinity,elapsed:'Tempo sem comunicação indisponível'};
+    const age=Math.max(0,now-timestamp);
+    return age<=30000?{color:'green',label:'Sinal atualizado',age,elapsed:monitorElapsedLabel(gps.atualizado_em,now)}:age<=60000?{color:'yellow',label:'Sinal com atraso',age,elapsed:monitorElapsedLabel(gps.atualizado_em,now)}:{color:'red',label:'Sem comunicação',age,elapsed:monitorElapsedLabel(gps.atualizado_em,now)};
+  };
+  const getMonitorGps=(d)=>{
+    const deliveryIds=new Set((d.invoices||[]).map((invoice)=>String(invoice.entrega_id)).filter(Boolean));
+    const latest=(state.monitorGps||[]).filter((row)=>deliveryIds.has(String(row.entrega_id))).map((row)=>{
+      const point=monitorGeoPoint(row.latitude,row.longitude);return point?{...row,latitude:point[0],longitude:point[1]}:null;
+    }).filter(Boolean).sort((a,b)=>{
+      const at=monitorTimestampMs(a.atualizado_em),bt=monitorTimestampMs(b.atualizado_em);
+      return (Number.isFinite(bt)?bt:-Infinity)-(Number.isFinite(at)?at:-Infinity);
+    })[0]||null;
+    const key=String(d.manifest.id),cached=state.monitorLastValidGps.get(key);
+    if(latest){
+      const latestAt=monitorTimestampMs(latest.atualizado_em),cachedAt=monitorTimestampMs(cached?.atualizado_em);
+      if(!cached||(!Number.isFinite(cachedAt)&&Number.isFinite(latestAt))||(Number.isFinite(latestAt)&&Number.isFinite(cachedAt)&&latestAt>=cachedAt)||(!Number.isFinite(latestAt)&&!Number.isFinite(cachedAt)))state.monitorLastValidGps.set(key,latest);
+    }
+    return state.monitorLastValidGps.get(key)||null;
+  };
   const monitorTarget = (d) => {
     const route=(d.routes||[]).find((r)=>r.status==='active');
     const stopById=new Map((d.stops||[]).map((x)=>[String(x.id),x]));
@@ -924,18 +969,18 @@
     const commitment=[stop?.janela_fim,stop?.prazo_ate].filter(Boolean).map(Date.parse).filter(Number.isFinite).sort((a,b)=>a-b)[0]||null;
     const provisional=!route||route.fonte==='manual_review'||route.metricas?.validation_status==='pending'||route.metricas?.provisional===true;
     const eta=(!provisional&&arrival?.arrival_at)?Date.parse(arrival.arrival_at):null;
-    const gps=(state.monitorGps||[]).filter((g)=>(d.invoices||[]).some(i=>String(i.entrega_id)===String(g.entrega_id))).sort((a,b)=>Date.parse(b.atualizado_em)-Date.parse(a.atualizado_em))[0]||null;
-    const age=gps?Math.max(0,Date.now()-Date.parse(gps.atualizado_em)):Infinity;
+    const gps=getMonitorGps(d),signal=gpsSignalInfo(gps),gpsTimestamp=monitorTimestampMs(gps?.atualizado_em);
+    const age=gps&&Number.isFinite(gpsTimestamp)?Math.max(0,Date.now()-gpsTimestamp):Infinity;
     const stale=!gps||!Number.isFinite(age)||age>Number(state.operationalSettings?.gps_stale_minutes||5)*60000;
     const tolerance=Number(state.operationalSettings?.delay_tolerance_minutes||0)*60000;
     const warn=Number(state.operationalSettings?.risk_warning_minutes||30)*60000;
     let risk='gray';
     if(d.manifest.status==='completed'){const evaluated=(d.invoices||[]).filter(i=>{const st=stopById.get(String(i.parada_id));return i.delivery_status==='entregue'&&i.delivery_completed_at&&[st?.janela_fim,st?.prazo_ate].some(Boolean);});const lateDone=evaluated.some(i=>{const st=stopById.get(String(i.parada_id));const due=[st?.janela_fim,st?.prazo_ate].filter(Boolean).map(Date.parse).filter(Number.isFinite).sort((a,b)=>a-b)[0];return due!==undefined&&Date.parse(i.delivery_completed_at)>due+tolerance;});risk=evaluated.length?(lateDone?'purple':'blue'):'gray';}
-    else if(!stale&&eta!==null&&commitment!==null) risk=eta>commitment+tolerance?'red':eta>=commitment-warn?'yellow':'green';
+    else if(eta!==null&&commitment!==null) risk=eta>commitment+tolerance?'red':eta>=commitment-warn?'yellow':'green';
     else if((d.invoices||[]).some(i=>i.delivery_status==='entregue'&&i.delivery_completed_at)) risk='blue';
-    return {route,stop,arrival,commitment,eta,provisional,gps,age,stale,risk};
+    return {route,stop,arrival,commitment,eta,provisional,gps,age,stale,signal,risk};
   };
-  const monitorRiskLabel=(risk)=>({green:'No prazo previsto',yellow:'Risco de atraso',red:'Atraso previsto',blue:'Concluído no prazo observado',purple:'Concluído após prazo observado',gray:'Sem previsão ou GPS atual'}[risk]||'Sem previsão');
+  const monitorRiskLabel=(risk)=>({green:'No prazo previsto',yellow:'Risco de atraso',red:'Atraso previsto',blue:'Concluído no prazo observado',purple:'Concluído após prazo observado',gray:'Sem previsão de chegada'}[risk]||'Sem previsão de chegada');
   const buildMonitorTimeline=(d)=>{
     const events=[];const m=d.manifest;
     if(m.criado_em)events.push([m.criado_em,'Manifesto programado/importado']);
@@ -948,50 +993,68 @@
     return [...new Map(events.filter(x=>x[0]).map(x=>[`${x[0]}|${x[1]}`,x])).values()].sort((a,b)=>Date.parse(b[0])-Date.parse(a[0])).slice(0,100);
   };
   const renderMonitorMap=()=>{
-    const node=document.getElementById('gdMonitorMap');if(!node||!window.L)return;
+    const node=document.getElementById('gdMonitorMap');if(!node)return;
     if(state.monitorMap){state.monitorMap.remove();state.monitorMap=null;}
-    const map=L.map(node).setView([-23.4,-46.3],8);state.monitorMap=map;const layers=L.layerGroup().addTo(map);state.monitorLayer=layers;
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
-    const bounds=[];const selected=state.monitorData.find(d=>String(d.manifest.id)===String(state.monitorSelected));
+    if(!window.L){node.innerHTML='<div class="gd-empty">Mapa indisponível.</div>';return;}
+    const leaflet=window.L,bounds=[],features=[];const selected=state.monitorData.find(d=>String(d.manifest.id)===String(state.monitorSelected));
     const rows=selected?[selected]:(state.monitorFiltered||state.monitorData).filter(d=>['released','in_progress'].includes(d.manifest.status));
-    for(const d of rows){const t=monitorTarget(d),color={green:'#16824b',yellow:'#e9a11b',red:'#d72d2d',blue:'#276bd1',purple:'#7b3fb2',gray:'#7b8490'}[t.risk]||'#7b8490';
-      const route=t.route;if(route?.metricas?.geometry?.encoded_polyline){const pts=decodePolyline(route.metricas.geometry.encoded_polyline);if(pts.length){L.polyline(pts,{color:'#f58220',weight:4,opacity:.55}).addTo(layers);bounds.push(...pts);}}
-      for(const stop of d.stops||[]){const lat=Number(stop.latitude),lng=Number(stop.longitude);if(Number.isFinite(lat)&&Number.isFinite(lng)){const pt=[lat,lng];bounds.push(pt);L.circleMarker(pt,{radius:5,color:'#30353a',fillColor:'#f58220',fillOpacity:.9}).addTo(layers).bindPopup(`${esc(d.manifest.numero_manifesto)} · ${esc(stop.destinatario)} · ${esc(stop.endereco)}`);}}
-      const gps=(state.monitorGps||[]).filter(g=>(d.invoices||[]).some(i=>String(i.entrega_id)===String(g.entrega_id))).sort((a,b)=>Date.parse(b.atualizado_em)-Date.parse(a.atualizado_em))[0];
-      if(gps&&Number.isFinite(Number(gps.latitude))&&Number.isFinite(Number(gps.longitude))){const pt=[Number(gps.latitude),Number(gps.longitude)];bounds.push(pt);L.circleMarker(pt,{radius:10,color,weight:3,fillColor:color,fillOpacity:.9}).addTo(layers).bindPopup(`${esc(d.manifest.motorista_nome||'Motorista')} · Manifesto ${esc(d.manifest.numero_manifesto)} · ${t.stale?'GPS desatualizado':'GPS recente'} · ${fmt(gps.atualizado_em)}`);}
+    for(const d of rows){const t=monitorTarget(d),color=t.signal.color;
+      const route=t.route;if(route?.metricas?.geometry?.encoded_polyline){try{const pts=decodePolyline(route.metricas.geometry.encoded_polyline);if(pts.length&&pts.every((point)=>monitorGeoPoint(point[0],point[1]))){features.push({type:'route',points:pts});bounds.push(...pts);}}catch(_){}}
+      for(const stop of d.stops||[]){const point=monitorGeoPoint(stop.latitude,stop.longitude);if(point){bounds.push(point);features.push({type:'stop',point,popup:`${esc(d.manifest.numero_manifesto)} · ${esc(stop.destinatario)} · ${esc(stop.endereco)}`});}}
+      const gps=t.gps,point=gps&&monitorGeoPoint(gps.latitude,gps.longitude);if(gps&&point){bounds.push(point);features.push({type:'gps',point,color,popup:`${esc(d.manifest.motorista_nome||'Motorista')} · Manifesto ${esc(d.manifest.numero_manifesto)} · ${esc(t.signal.label)} · Última localização: ${esc(monitorTimestampLabel(gps.atualizado_em))}`});}
     }
-    if(bounds.length)map.fitBounds(bounds,{padding:[30,30],maxZoom:13});setTimeout(()=>map.invalidateSize(),100);
+    if(!bounds.length){node.innerHTML='<div class="gd-empty">Nenhuma coordenada válida registrada para exibir. A posição do veículo não foi presumida.</div>';return;}
+    node.textContent='';const selectedTarget=selected?monitorTarget(selected):null,focus=selectedTarget?.gps?monitorGeoPoint(selectedTarget.gps.latitude,selectedTarget.gps.longitude):null;
+    const map=leaflet.map(node).setView(focus||bounds[0],focus?16:8);state.monitorMap=map;const layers=leaflet.layerGroup().addTo(map);state.monitorLayer=layers;
+    leaflet.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+    for(const feature of features){if(feature.type==='route')leaflet.polyline(feature.points,{color:'#f58220',weight:4,opacity:.55}).addTo(layers);else if(feature.type==='stop')leaflet.circleMarker(feature.point,{radius:5,color:'#30353a',fillColor:'#f58220',fillOpacity:.9}).addTo(layers).bindPopup(feature.popup);else{const icon=leaflet.divIcon({className:'gd-monitor-vehicle-marker',html:`<span class="gd-monitor-vehicle ${feature.color}" role="img" aria-label="Veículo na última posição GPS válida"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.2 11.2 6.6 7a2 2 0 0 1 1.9-1.4h7a2 2 0 0 1 1.9 1.4l1.4 4.2 1.2.7c.6.4 1 1.1 1 1.8v3.1h-2.1a2.7 2.7 0 0 1-5.2 0h-3.4a2.7 2.7 0 0 1-5.2 0H3v-3.1c0-.7.4-1.4 1-1.8l1.2-.7ZM7.4 11h9.2l-1.1-3.3H8.5L7.4 11Zm-.5 5.8a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4Zm10.2 0a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4ZM5.7 13l-.8.5v.9h2.4a2.6 2.6 0 0 1 4.7 0h3.9a2.6 2.6 0 0 1 4.7 0h.4v-.9l-.8-.5H5.7Z"/></svg></span>`,iconSize:[40,40],iconAnchor:[20,20]});leaflet.marker(feature.point,{icon,title:'Última posição GPS válida'}).addTo(layers).bindPopup(feature.popup);}}
+    if(!focus){if(bounds.length>1)map.fitBounds(bounds,{padding:[30,30],maxZoom:15});else map.setView(bounds[0],14);}
+    setTimeout(()=>map.invalidateSize(),100);
+  };
+  const refreshMonitorLiveCounters=()=>{
+    const now=Date.now();
+    document.querySelectorAll('[data-gd-gps-status]').forEach((node)=>{
+      const gps=node.dataset.gdGpsKnown==='true'?{atualizado_em:node.dataset.gdGpsAt||''}:null,info=gpsSignalInfo(gps,now);
+      node.className=`gd-gps-status ${info.color}`;node.setAttribute('aria-label',`GPS: ${info.label}; ${info.elapsed}`);
+      const container=node.closest('.gd-monitor-gps-fact')||node,label=container.querySelector('[data-gd-gps-label]'),age=container.querySelector('[data-gd-gps-age]');if(label)label.textContent=info.label;if(age)age.textContent=info.elapsed;
+    });
+  };
+  const renderMonitorCentralUpdate=()=>{
+    const node=document.getElementById('gdMonitorCentralUpdate');if(node)node.textContent=`Última atualização da central: ${state.monitorRefreshedAt?monitorTimestampLabel(state.monitorRefreshedAt):'ainda não recebida.'}`;
   };
   const applyMonitorFilters=()=>{
     const list=document.getElementById('gdMonitorList');if(!list)return;
     const q=(document.getElementById('gdFilterSearch')?.value||'').trim().toLocaleLowerCase('pt-BR');const driver=document.getElementById('gdFilterDriver')?.value||'';const from=document.getElementById('gdFilterDateFrom')?.value||'';const to=document.getElementById('gdFilterDateTo')?.value||'';const status=document.getElementById('gdFilterStatus')?.value||'';const risk=document.getElementById('gdFilterRisk')?.value||'';
     const rows=state.monitorData.filter(d=>{const date=String(d.manifest.data_emissao||d.manifest.criado_em||'').slice(0,10);const t=monitorTarget(d);const hay=`${d.manifest.numero_manifesto} ${d.manifest.motorista_nome||''}`.toLocaleLowerCase('pt-BR');return(!q||hay.includes(q))&&(!driver||String(d.manifest.motorista_id)===driver)&&(!from||date>=from)&&(!to||date<=to)&&(!status||d.manifest.status===status)&&(!risk||t.risk===risk);});
     if(state.monitorSelected&&!rows.some(d=>String(d.manifest.id)===String(state.monitorSelected)))state.monitorSelected=rows[0]?.manifest.id||null;state.monitorFiltered=rows;
-    list.innerHTML=rows.map(d=>{const t=monitorTarget(d),complete=d.invoices.filter(i=>i.delivery_status==='entregue').length;return `<button class="gd-monitor-card ${String(d.manifest.id)===String(state.monitorSelected)?'selected':''}" type="button" data-gd-monitor-select="${esc(d.manifest.id)}"><b>Manifesto ${esc(d.manifest.numero_manifesto)}</b><span>${esc(d.manifest.motorista_nome||'Motorista não identificado')} · ${esc(({planned:'Programado',released:'Liberado',in_progress:'Em viagem',completed:'Concluído'})[d.manifest.status]||d.manifest.status)}</span><span>${complete}/${d.invoices.length} NFs · ${esc(t.stop?.destinatario||'Próxima parada não disponível')}</span><span class="gd-risk ${t.risk}">${esc(monitorRiskLabel(t.risk))}</span><small>${t.gps?`GPS ${t.stale?'desatualizado':'recente'} · ${esc(fmt(t.gps.atualizado_em))}`:'Sem posição GPS registrada'}</small></button>`;}).join('')||'<div class="gd-empty">Nenhum manifesto corresponde aos filtros.</div>';
-    list.querySelectorAll('[data-gd-monitor-select]').forEach(b=>b.addEventListener('click',()=>{state.monitorSelected=b.dataset.gdMonitorSelect;applyMonitorFilters();renderMonitorMap();renderMonitorDetail();}));
+    list.innerHTML=rows.map(d=>{const t=monitorTarget(d),complete=d.invoices.filter(i=>i.delivery_status==='entregue').length,signal=gpsSignalInfo(t.gps),known=!!t.gps,stamp=t.gps?.atualizado_em||'';return `<button class="gd-monitor-card ${String(d.manifest.id)===String(state.monitorSelected)?'selected':''}" type="button" data-gd-monitor-select="${esc(d.manifest.id)}"><b>Manifesto ${esc(d.manifest.numero_manifesto)}</b><span>${esc(d.manifest.motorista_nome||'Motorista não identificado')} · ${esc(({planned:'Programado',released:'Liberado',in_progress:'Em viagem',completed:'Concluído'})[d.manifest.status]||d.manifest.status)}</span><span>${complete}/${d.invoices.length} NFs · ${esc(t.stop?.destinatario||'Próxima parada não disponível')}</span><span class="gd-risk ${t.risk}">${esc(monitorRiskLabel(t.risk))}</span><span class="gd-gps-status ${signal.color}" data-gd-gps-status data-gd-gps-known="${known}" data-gd-gps-at="${esc(stamp)}"><b data-gd-gps-label>${esc(signal.label)}</b> · <span data-gd-gps-age>${esc(signal.elapsed)}</span></span><small class="gd-location-last"><b>Última localização recebida:</b> ${esc(known?monitorTimestampLabel(stamp):'Nenhuma posição válida registrada')}</small></button>`;}).join('')||'<div class="gd-empty">Nenhum manifesto corresponde aos filtros.</div>';
+    list.querySelectorAll('[data-gd-monitor-select]').forEach(b=>b.addEventListener('click',()=>{state.monitorSelected=b.dataset.gdMonitorSelect;applyMonitorFilters();}));
     renderMonitorMap();renderMonitorDetail();
+    refreshMonitorLiveCounters();
   };
   const renderMonitorDetail=()=>{
     const target=document.getElementById('gdMonitorDetail');if(!target)return;const d=state.monitorData.find(x=>String(x.manifest.id)===String(state.monitorSelected));if(!d){target.innerHTML='<div class="gd-empty">Selecione um motorista ou manifesto para ver rota e eventos registrados.</div>';return;}
     const t=monitorTarget(d),timeline=buildMonitorTimeline(d);const notes=d.manifest.observacoes_originais||'Sem observações registradas.';const completed=d.invoices.filter(i=>i.delivery_status==='entregue');
-    target.innerHTML=`<div class="gd-monitor-detail-head"><h2>${esc(d.manifest.motorista_nome||'Motorista')} · Manifesto ${esc(d.manifest.numero_manifesto)}</h2><span class="gd-risk ${t.risk}">${esc(monitorRiskLabel(t.risk))}</span></div><div class="gd-monitor-facts"><div>GPS: ${t.gps?`${t.stale?'desatualizado':'recente'} · ${esc(fmt(t.gps.atualizado_em))}`:'indisponível'}</div><div>Próxima parada: ${esc(t.stop?.destinatario||'—')}</div><div>Localização: ${t.gps?`${esc(t.gps.latitude)}, ${esc(t.gps.longitude)}`:'não registrada'}</div><div>Previsão: ${t.eta!==null?esc(fmt(new Date(t.eta).toISOString())):'indisponível (sem rota validada/ETA)'}</div><div>Velocidade, rumo, tempo parado e percurso histórico: não persistidos.</div><div>Distância restante: indisponível (o sistema só persiste a distância total da rota)</div><div>Agendamento/prazo: ${t.stop?esc(fmt(t.stop.janela_fim||t.stop.prazo_ate)):'—'}</div></div>${t.provisional?'<div class="gd-alert">Rota pendente de validação. Não há ETA exibida.</div>':''}<div class="gd-toolbar"><button class="btn orange" data-gd-monitor-message="${esc(d.manifest.id)}">Mensagens (${esc(d.manifest.numero_manifesto)})</button></div><h3>Observações operacionais</h3><div class="gd-observations">${highlightOperationalNotes(notes)}</div><h3>Timeline (somente eventos registrados)</h3><ol class="gd-monitor-timeline">${timeline.map(([at,label])=>`<li><time>${esc(fmt(at))}</time> ${esc(label)}</li>`).join('')||'<li>Sem eventos registrados.</li>'}</ol><h3>Entregas</h3><p>${completed.length} entregues · ${d.invoices.length-completed.length} pendentes.</p>`;
+    const signal=gpsSignalInfo(t.gps),known=!!t.gps,stamp=t.gps?.atualizado_em||'',point=t.gps&&monitorGeoPoint(t.gps.latitude,t.gps.longitude);
+    target.innerHTML=`<div class="gd-monitor-detail-head"><h2>${esc(d.manifest.motorista_nome||'Motorista')} · Manifesto ${esc(d.manifest.numero_manifesto)}</h2><span class="gd-risk ${t.risk}">${esc(monitorRiskLabel(t.risk))}</span></div><div class="gd-monitor-facts"><div class="gd-monitor-gps-fact"><b>Sinal GPS</b><span class="gd-gps-status ${signal.color}" data-gd-gps-status data-gd-gps-known="${known}" data-gd-gps-at="${esc(stamp)}"><b data-gd-gps-label>${esc(signal.label)}</b></span><div class="gd-location-last"><b>Última localização recebida:</b><br>${esc(known?monitorTimestampLabel(stamp):'Nenhuma posição válida registrada')}</div><div><b>Tempo sem comunicação:</b> <span data-gd-gps-age>${esc(signal.elapsed)}</span></div><div><b>Última posição válida:</b> ${point?`${esc(point[0])}, ${esc(point[1])}`:'não registrada'}</div></div><div>Próxima parada: ${esc(t.stop?.destinatario||'—')}</div><div>Previsão: ${t.eta!==null?esc(fmt(new Date(t.eta).toISOString())):'indisponível (sem rota validada/ETA)'}</div><div>Velocidade, rumo, tempo parado e percurso histórico: não persistidos.</div><div>Distância restante: indisponível (o sistema só persiste a distância total da rota)</div><div>Agendamento/prazo: ${t.stop?esc(fmt(t.stop.janela_fim||t.stop.prazo_ate)):'—'}</div></div>${t.provisional?'<div class="gd-alert">Rota pendente de validação. Não há ETA exibida.</div>':''}<div class="gd-toolbar"><button class="btn orange" data-gd-monitor-message="${esc(d.manifest.id)}">Mensagens (${esc(d.manifest.numero_manifesto)})</button></div><h3>Observações operacionais</h3><div class="gd-observations">${highlightOperationalNotes(notes)}</div><h3>Timeline (somente eventos registrados)</h3><ol class="gd-monitor-timeline">${timeline.map(([at,label])=>`<li><time>${esc(fmt(at))}</time> ${esc(label)}</li>`).join('')||'<li>Sem eventos registrados.</li>'}</ol><h3>Entregas</h3><p>${completed.length} entregues · ${d.invoices.length-completed.length} pendentes.</p>`;
     target.querySelector('[data-gd-monitor-message]')?.addEventListener('click',()=>manageConversation(d.manifest.id).catch(showError));
+    refreshMonitorLiveCounters();
   };
   const loadMonitoring=async()=>{
-    if(legacy.perfil?.perfil!=='admin'||state.monitorBusy)return;state.monitorBusy=true;await loadOperationalSettings().catch(()=>{});
+    if(legacy.perfil?.perfil!=='admin')return;if(state.monitorBusy){state.monitorRefreshQueued=true;return;}state.monitorBusy=true;await loadOperationalSettings().catch(()=>{});
     try{
       const data=await loadAllList();state.manifests=data.manifests;state.pending=data.pending_changes;
       const visible=data.manifests.filter(m=>['planned','released','in_progress','completed'].includes(m.status));const active=visible.filter(m=>['released','in_progress'].includes(m.status));
-      const details=await mapLimit(visible.slice(0,250),8,m=>invoke({action:'get',id:m.id}).catch(()=>null));state.monitorData=details.filter(Boolean);const activeDetails=state.monitorData.filter(d=>['released','in_progress'].includes(d.manifest.status));const ids=[...new Set(activeDetails.flatMap(d=>d.invoices.map(i=>i.entrega_id).filter(Boolean)))];const chunks=[];for(let i=0;i<ids.length;i+=400)chunks.push(ids.slice(i,i+400));const gpsBatches=await mapLimit(chunks,4,async chunk=>{const {data:batch,error}=await legacy.sb.from('global_rota_monitoramento').select('entrega_id,latitude,longitude,atualizado_em').in('entrega_id',chunk);if(error){console.warn('Monitor GPS:',error.message);return [];}return batch||[];});state.monitorGps=gpsBatches.flat();
+      const details=await mapLimit(visible.slice(0,250),8,m=>invoke({action:'get',id:m.id}).catch(()=>null));state.monitorData=details.filter(Boolean);const activeDetails=state.monitorData.filter(d=>['released','in_progress'].includes(d.manifest.status));const ids=[...new Set(activeDetails.flatMap(d=>d.invoices.map(i=>i.entrega_id).filter(Boolean)))];const chunks=[];for(let i=0;i<ids.length;i+=400)chunks.push(ids.slice(i,i+400));const gpsBatches=await mapLimit(chunks,4,async chunk=>{const {data:batch,error}=await legacy.sb.from('global_rota_monitoramento').select('entrega_id,latitude,longitude,atualizado_em').in('entrega_id',chunk);if(error){console.warn('Monitor GPS:',error.message);return [];}return batch||[];});state.monitorGps=gpsBatches.flat();state.monitorRefreshedAt=new Date().toISOString();renderMonitorCentralUpdate();
       const allInvoices=state.monitorData.flatMap(d=>d.invoices.map(i=>({d,i})));const done=allInvoices.filter(x=>x.i.delivery_status==='entregue');const pending=allInvoices.length-done.length;const late=Number(state.operationalSettings?.delay_tolerance_minutes||0)*60000;let otd=0,otdEval=0,forecast=0,forecastEval=0,lateCount=0;const now=Date.now();
       for(const {d,i} of allInvoices){const stop=d.stops.find(s=>String(s.id)===String(i.parada_id));const bound=[stop?.janela_fim,stop?.prazo_ate].filter(Boolean).map(Date.parse).filter(Number.isFinite).sort((a,b)=>a-b)[0];if(bound&&i.delivery_status==='entregue'&&i.delivery_completed_at){otdEval++;if(Date.parse(i.delivery_completed_at)<=bound+late)otd++;}const t=monitorTarget(d);if(bound&&i.delivery_status!=='entregue'&&!t.provisional){const route=(d.routes||[]).find(r=>r.status==='active');const eta=(route?.chegadas||[]).find(a=>String(a.stop_id)===String(stop?.id))?.arrival_at;if(eta){forecastEval++;if(Date.parse(eta)<=bound+late&&Date.parse(eta)>=now)forecast++;else lateCount++;}}}
-      const staleCount=active.filter(d=>monitorTarget(d).stale).length;const program=data.manifests.filter(m=>m.status==='planned').length;const completed=visible.filter(m=>m.status==='completed').length;
-      document.getElementById('gdMonitorStats').innerHTML=`<div><span>Programados</span><b>${program}</b></div><div><span>Em viagem</span><b>${active.filter(m=>m.status==='in_progress').length}</b></div><div><span>Concluídos</span><b>${completed}</b></div><div><span>NFs entregues / pendentes</span><b>${done.length} / ${pending}</b></div><div><span>Risco/atraso previsto</span><b>${lateCount}</b></div><div><span>GPS sem atualização</span><b>${staleCount}</b></div><div><span>OTD realizado*</span><b>${otd}/${otdEval}</b></div><div><span>Previsão de compromisso*</span><b>${forecast}/${forecastEval}</b></div>`;
+      const staleCount=activeDetails.filter(d=>monitorTarget(d).signal.color==='red').length;const program=data.manifests.filter(m=>m.status==='planned').length;const completed=visible.filter(m=>m.status==='completed').length;
+      document.getElementById('gdMonitorStats').innerHTML=`<div><span>Programados</span><b>${program}</b></div><div><span>Em viagem</span><b>${active.filter(m=>m.status==='in_progress').length}</b></div><div><span>Concluídos</span><b>${completed}</b></div><div><span>NFs entregues / pendentes</span><b>${done.length} / ${pending}</b></div><div><span>Risco/atraso previsto</span><b>${lateCount}</b></div><div><span>GPS sem comunicação (&gt;60 s)</span><b>${staleCount}</b></div><div><span>OTD realizado*</span><b>${otd}/${otdEval}</b></div><div><span>Previsão de compromisso*</span><b>${forecast}/${forecastEval}</b></div>`;
       const select=document.getElementById('gdFilterDriver');const current=select.value;const drivers=[...new Map(visible.map(m=>[m.motorista_id,m.motorista_nome]).filter(x=>x[0])).entries()];select.innerHTML='<option value="">Todos os motoristas</option>'+drivers.map(([id,name])=>`<option value="${esc(id)}">${esc(name||id)}</option>`).join('');select.value=current;
       document.querySelectorAll('.gd-monitor-warning').forEach(x=>x.remove());if(data.truncated||visible.length>250)document.getElementById('gdMonitorList').insertAdjacentHTML('beforebegin',`<div class="gd-monitor-warning gd-alert">${data.truncated?'Há mais de 5.000 registros; os resumos administrativos estão limitados. ':''}${visible.length>250?'Detalhes e eventos foram carregados para até 250 manifestos recentes.':''}</div>`);
       if(!state.monitorSelected||!state.monitorData.some(d=>String(d.manifest.id)===String(state.monitorSelected)))state.monitorSelected=state.monitorData.find(d=>active.some(m=>m.id===d.manifest.id))?.manifest.id||null;
-      applyMonitorFilters();renderMonitorDetail();
-    }finally{state.monitorBusy=false;}
+      applyMonitorFilters();renderMonitorCentralUpdate();
+    }finally{state.monitorBusy=false;if(state.monitorRefreshQueued){state.monitorRefreshQueued=false;setTimeout(()=>loadMonitoring().catch(showError),250);}}
   };
   const manageConversation=async(manifestId)=>{
     const list=await invoke({action:'list-messages',manifest_id:manifestId});const msgs=list.messages||[];const current=legacy.perfil?.user_id;const unread=msgs.filter(m=>m.recipient_user_id===current&&!m.read_at);
@@ -1003,8 +1066,22 @@
     await invoke({action:'send-message',manifest_id:manifestId,body:body.trim(),safe_to_message:true});
     alert('Mensagem enviada. A entrega depende de conexão e notificações ativas no dispositivo.');
   };
+  const refreshSelectedMonitorGps=async()=>{
+    const page=document.getElementById('gdMonitor');if(legacy.perfil?.perfil!=='admin'||state.monitorBusy||document.visibilityState!=='visible'||!page||page.classList.contains('hidden'))return;
+    const detail=state.monitorData.find((item)=>String(item.manifest.id)===String(state.monitorSelected));if(!detail)return;
+    const ids=[...new Set((detail.invoices||[]).map((invoice)=>invoice.entrega_id).filter(Boolean).map(String))];if(!ids.length)return;
+    const previous=getMonitorGps(detail),chunks=[];for(let i=0;i<ids.length;i+=400)chunks.push(ids.slice(i,i+400));
+    const batches=await mapLimit(chunks,4,async(chunk)=>{const {data,error}=await legacy.sb.from('global_rota_monitoramento').select('entrega_id,latitude,longitude,atualizado_em').in('entrega_id',chunk);if(error){console.warn('Atualização GPS da Torre:',error.message);return null;}return data||[];});
+    if(batches.some((batch)=>batch===null))return;
+    const selectedIds=new Set(ids);state.monitorGps=[...(state.monitorGps||[]).filter((row)=>!selectedIds.has(String(row.entrega_id))),...batches.flat()];
+    const current=getMonitorGps(detail),changed=!!current&&(!previous||String(current.atualizado_em)!==String(previous.atualizado_em)||current.latitude!==previous.latitude||current.longitude!==previous.longitude);
+    state.monitorRefreshedAt=new Date().toISOString();renderMonitorCentralUpdate();
+    if(changed)applyMonitorFilters();else refreshMonitorLiveCounters();
+  };
   const startMonitorUpdates=()=>{
     if(state.monitorTimer)clearInterval(state.monitorTimer);state.monitorTimer=setInterval(()=>{if(document.visibilityState==='visible'&&document.getElementById('gdMonitor')&&!document.getElementById('gdMonitor').classList.contains('hidden'))loadMonitoring().catch(showError);},45000);
+    if(state.monitorGpsTimer)clearInterval(state.monitorGpsTimer);state.monitorGpsTimer=setInterval(()=>refreshSelectedMonitorGps().catch((error)=>console.warn('Atualização GPS da Torre:',error?.message||error)),5000);
+    if(state.monitorClockTimer)clearInterval(state.monitorClockTimer);state.monitorClockTimer=setInterval(refreshMonitorLiveCounters,1000);
     if(legacy.sb?.channel&&!state.monitorChannel)state.monitorChannel=legacy.sb.channel('gd-control-tower-deliveries').on('postgres_changes',{event:'*',schema:'public',table:'global_entregas'},()=>{if(document.visibilityState==='visible')loadMonitoring().catch(showError);}).subscribe();
     document.getElementById('gdMonitorRefresh')?.addEventListener('click',()=>loadMonitoring().catch(showError));
     ['gdFilterSearch','gdFilterDriver','gdFilterDateFrom','gdFilterDateTo','gdFilterStatus','gdFilterRisk'].forEach(id=>document.getElementById(id)?.addEventListener('input',applyMonitorFilters));
