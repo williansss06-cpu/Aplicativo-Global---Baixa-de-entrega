@@ -4,7 +4,7 @@ Data da inspeção: 2026-12-04. Projeto Supabase existente: `gdlgceoliupjinkgunx
 
 ## Estado antes de qualquer mutação
 
-- A branch nativa está em `feature/global-driver-native`, commit `46d8456`; `main` continua no commit `a5e6cbe`.
+- A branch nativa está em `feature/global-driver-native`, commit `db66769` (base anterior `46d8456`); `main` continua no commit `a5e6cbe`.
 - A migration `20261204050000_global_driver_native_tracking` não consta em `supabase_migrations.schema_migrations`; as seis tabelas de rastreamento, auditoria do piloto e push e as funções SQL do pacote nativo ainda não existem no schema público.
 - `global-driver-location-ingest` ainda não está implantada.
 - `global-manifestos` está ativa na versão 11, com `verify_jwt=true`. O bundle implantado foi comparado byte a byte ao arquivo `index.js` do commit `541a89259492a0c7134198cb0184ff0239e193f8`; o SHA-256 é `a6caf0f75b08490f73a1e888c3c921adc7ecb0fab4decd8c29fd8d6d28af9e65`.
@@ -18,7 +18,7 @@ Data da inspeção: 2026-12-04. Projeto Supabase existente: `gdlgceoliupjinkgunx
 
 ## Controle de versão e restauração
 
-O ponto de código para a Edge Function atual é o commit GitHub `541a89259492a0c7134198cb0184ff0239e193f8`, referenciado pelo entrypoint v11. O pacote novo está em `46d8456` (ou commit posterior após a trava de motorista). Antes do deploy, preservar ambos os entrypoints e o registro de migrações. Como a alteração SQL é aditiva e não modifica dados operacionais, a restauração segura de banco é manter as novas tabelas e função, interromper sessões/uso nativo e restaurar o entrypoint anterior; remover tabelas só seria apropriado se estiverem comprovadamente sem dados.
+O ponto de código para a Edge Function atual é o commit GitHub `541a89259492a0c7134198cb0184ff0239e193f8`, referenciado pelo entrypoint v11. O pacote novo está em `db66769`. Antes do deploy, preservar ambos os entrypoints e o registro de migrações. Como a alteração SQL é aditiva e não modifica dados operacionais, a restauração segura de banco é manter as novas tabelas e função, interromper sessões/uso nativo e restaurar o entrypoint anterior; remover tabelas só seria apropriado se estiverem comprovadamente sem dados.
 
 ## Fontes oficiais
 
