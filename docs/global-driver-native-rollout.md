@@ -1,36 +1,38 @@
 # Global Driver native rollout — controle de implantação
 
-Data da inspeção: 2026-12-04. Projeto Supabase existente: `gdlgceoliupjinkgunxe` (organização `dzuzlmjxhpyiquuusmok`, região `us-east-1`, estado `ACTIVE_HEALTHY`, plano Pro).
+Atualizado em 2026-12-04. Projeto Supabase existente `gdlgceoliupjinkgunxe`, região `us-east-1`, estado `ACTIVE_HEALTHY`. A interface web e a Torre de Controle continuam no projeto existente; nenhum projeto novo foi criado.
 
-## Estado antes de qualquer mutação
+## Ponto de restauração e alterações de produção
 
-- A branch nativa está em `feature/global-driver-native`, commit `db66769` (base anterior `46d8456`); `main` continua no commit `a5e6cbe`.
-- A migration `20261204050000_global_driver_native_tracking` não consta em `supabase_migrations.schema_migrations`; as seis tabelas de rastreamento, auditoria do piloto e push e as funções SQL do pacote nativo ainda não existem no schema público.
-- `global-driver-location-ingest` ainda não está implantada.
-- `global-manifestos` está ativa na versão 11, com `verify_jwt=true`. O bundle implantado foi comparado byte a byte ao arquivo `index.js` do commit `541a89259492a0c7134198cb0184ff0239e193f8`; o SHA-256 é `a6caf0f75b08490f73a1e888c3c921adc7ecb0fab4decd8c29fd8d6d28af9e65`.
-- A comparação confirma que todas as ações web existentes da branch estão presentes no bundle v11. A branch adiciona as ações nativas sem remover ações web. A única diferença no core são helpers aditivos; o solver de rotas não foi alterado.
-- A migration preparada é aditiva. Ela cria as tabelas e funções nativas e adiciona `native_tracking_test_enabled NOT NULL DEFAULT false` aos perfis; um índice parcial garante no máximo um motorista de teste. Um trigger bloqueia autoativação, e uma RPC acessível somente por `service_role` registra a troca de autorização em auditoria. A migration não executa alterações de dados operacionais.
-- A trava server-side está implementada na branch. O app consulta a autorização antes de mostrar ciência, pedir permissões ou registrar push; a Edge Function só abre nova sessão para o motorista autorizado. Uma sessão previamente autorizada permanece até o servidor confirmar seu encerramento.
-- Suíte completa local em 2026-12-04: 80 testes passaram, 0 falharam. A migration ainda não foi aplicada e nenhuma Edge Function foi alterada em produção.
-- O projeto está no plano Pro. A documentação oficial informa backups diários e retenção de sete dias. O Dashboard de backups redirecionou para login; não foi possível confirmar a hora/ID do backup mais recente nem criar snapshot sob demanda. O conector existente `My Browser` está cadastrado, mas desativado nesta sessão.
-- PITR é um add-on pago. Não habilitar sem autorização específica de custo.
-- Um dump lógico oficial via CLI exige a connection string e a senha do banco; nenhuma senha de banco foi fornecida nesta sessão. Não solicitar nem expor senha/token no chat.
+- O Dashboard confirmou backup físico restaurável do projeto, criado em 2026-12-04 às 08:32:10 UTC. PITR não foi habilitado. A confirmação foi feita por captura fornecida pelo administrador.
+- Migration `global_driver_native_tracking`, versão registrada `20261204145906`, foi aplicada uma única vez. Ela cria seis tabelas nativas com RLS, acrescenta a flag de piloto com `false` por padrão e não altera linhas operacionais existentes.
+- `global-manifestos` está `ACTIVE`, versão 12, `verify_jwt=true`, SHA-256 do bundle `b76ec8be5fae817281c91242055b27603db70f0c3d8e4b390d2b38c83d55ebad`.
+- `global-driver-location-ingest` está `ACTIVE`, versão 2, `verify_jwt=false`; a função valida internamente o token opaco e o hash da sessão. SHA-256 `5ae453d55d23f1b526ca82a3d843f0091e956fed97c298349a63512be12c5bb9`.
+- Testes sem token, sem payload operacional, responderam `401`: `global-manifestos` com `UNAUTHORIZED_NO_AUTH_HEADER`; ingestão com `Credencial GPS inválida`. Nenhuma sessão, coordenada ou manifesto foi criada por essas verificações.
+- Adriano Aparecido Melo está ativo e é o único motorista com `native_tracking_test_enabled=true`. A auditoria registra `enabled=true`, ator Willian Soares e `changed_at=2026-12-04 15:03:00.93638+00 UTC` (12:03:00 no fuso UTC−03). Nenhuma sessão GPS foi aberta.
 
-## Controle de versão e restauração
+## Código e builds
 
-O ponto de código para a Edge Function atual é o commit GitHub `541a89259492a0c7134198cb0184ff0239e193f8`, referenciado pelo entrypoint v11. O pacote novo está em `db66769`. Antes do deploy, preservar ambos os entrypoints e o registro de migrações. Como a alteração SQL é aditiva e não modifica dados operacionais, a restauração segura de banco é manter as novas tabelas e função, interromper sessões/uso nativo e restaurar o entrypoint anterior; remover tabelas só seria apropriado se estiverem comprovadamente sem dados.
+- Branch publicada `feature/global-driver-native`: commit base Android `6333dcbc602b5806acafa0e23d16540251e0bdc1`; correções iOS posteriores `70034bf` (nome do produto Swift) e `ac4e218` (override do método de permissões). A alteração de `Package.swift` alinha o produto exportado ao nome gerado pelo Capacitor. A alteração no plugin declara `override` para o hook de `CAPPlugin`.
+- Workflow Android Actions run `47344986047`, concluído com sucesso. APK debug integrado ao projeto Supabase existente: artefato local `work-output/global-driver-apk/global-driver-android-debug-6333dcb/app-debug.apk`, tamanho 5.909.605 bytes, SHA-256 `51c8cd105ee6a0fdebf9be564a05c3b58e92d5d4e8b7a4dd1fbe9a062fc26a39`.
+- A `main` remota recebeu somente `.github/workflows/ios-simulator-build.yml`, commit `d93ace280fd1173e90e87ba684db2122e1cac4de`, baseado em `a5e6cbe9ac1ea7653bf01506d6afe2af5a9b45bf`. O workflow faz checkout explícito de `feature/global-driver-native`; nenhum outro arquivo da web foi alterado em `main`.
+- As correções iOS finais estão na branch nativa até `edb6c74` (inclui acesso explícito ao `LocationQueueStore`). O run final [47385341024](https://github.com/williansss06-cpu/Aplicativo-Global---Baixa-de-entrega/actions/runs/47385341024) terminou com sucesso em runner `macos-15`; o artifact [global-driver-ios-simulator-unsigned-4](https://github.com/williansss06-cpu/Aplicativo-Global---Baixa-de-entrega/actions/runs/47385341024/artifacts/15869385384) foi baixado e conferido. Bundle ID `br.com.globaldriver.app`; binário universal de simulador arm64/x86_64. É `.app` unsigned para simulador, não IPA.
+- O GitHub Pages responde HTTP 200 em `https://williansss06-cpu.github.io/Aplicativo-Global---Baixa-de-entrega/`. Usar o caminho com o nome do repositório; a raiz do domínio sem esse caminho responde 404.
 
-## Fontes oficiais
+## Validação e limites
 
-- Backups do Supabase: https://supabase.com/docs/guides/platform/backups — backups diários por plano, retenção Pro de 7 dias, PITR e limites de restauração.
-- Backup/restore via CLI: https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore — `supabase db dump` e conexão/senha necessários para dump lógico.
-- Segredos das Edge Functions: https://supabase.com/docs/guides/functions/secrets — gestão via Dashboard ou CLI, permissões de Owner/Administrator, e variáveis disponíveis no runtime.
+- Suíte Node.js após as correções iOS: 80 testes passaram, 0 falharam. O workflow iOS também executa essa suíte.
+- A autenticação das duas funções foi validada por request sem credenciais; não foi executado teste autenticado de rastreamento, porque isso abriria sessão ou exigiria aparelho e token real.
+- O sandbox não tem ADB nem aparelho Android/iPhone conectado. Portanto, não foi realizado o teste físico de 30 minutos com tela bloqueada, troca para Waze/Google Maps, sincronização offline, nem teste em dois dispositivos para mensagens.
+- Push nativo/APNs/FCM segue sem credenciais e configuração server-side; o registro do token no app não comprova o envio de notificações push. O fluxo web/realtime permanece no sistema existente.
+- Não criar entregas, baixas, amostras GPS ou manifestos fictícios em produção. Para teste real, usar manifesto operacional atribuído ao piloto e obter a ciência/permissões do motorista no próprio app.
 
-## Pendências de rollout
+## Rollback e restauração de código
 
-1. O usuário precisa escolher um dos dois motoristas ativos; nenhum está habilitado. A seleção também requer um manifesto de teste que não altere dados operacionais reais.
-2. Confirmar um snapshot restaurável do projeto antes da mutação. O backup diário Pro está descrito pelo provedor, mas o snapshot atual ainda não foi confirmado por falta de Dashboard autenticado/Management API.
-3. A compatibilidade do código foi revisada. Depois de preservar v11 e confirmar backup/seleção, aplicar a migration uma única vez; manter `global-manifestos` com `verify_jwt=true` e implantar `global-driver-location-ingest` com `verify_jwt=false`, pois a ingestão valida internamente o token opaco.
-4. Recompilar e disponibilizar APK atualizado após a trava de motorista. Não publicar em Google Play.
-5. Validar iOS apenas em runner macOS sem assinatura; TestFlight exige ativos de assinatura Apple e App Store Connect e não será configurado nesta etapa.
-6. Realizar teste real de 30 minutos em aparelho e com dados de teste. Este sandbox não tem ADB/dispositivo; a UI de backup do Supabase também não tem sessão autenticada.
+Tags existentes: `global-driver-prod-web-20261204` (web `a5e6cbe`) e `global-driver-prod-global-manifestos-v11-20261204` (função anterior `541a892`). Para rollback nativo, desativar o piloto pela ação administrativa já implementada, interromper a adoção do APK e manter a migration aditiva no banco. Não remover tabelas se houver qualquer sessão ou amostra; dados operacionais não são alterados por esse procedimento.
+
+## TestFlight: requisitos e custos
+
+A build atual do workflow iOS é apenas para simulador e sem assinatura; não instala em iPhone físico nem pode ser enviada ao TestFlight. O projeto usa Bundle ID `br.com.globaldriver.app`. Para distribuição, é preciso um registro de app no App Store Connect com App ID explícito correspondente, certificado de distribuição Apple e perfil de provisionamento App Store Connect. Para upload automatizado também será necessário configurar autenticação do App Store Connect de forma segura no GitHub Actions; não incluir chaves no repositório nem enviá-las pelo chat. O primeiro build destinado a testers externos pode passar por revisão do TestFlight.
+
+A página oficial da Apple informa o Apple Developer Program por US$ 99 por ano, ou preço local conforme a região. Nenhuma assinatura, credencial Apple, certificado, perfil, upload ao App Store Connect ou serviço pago foi contratado/configurado nesta implantação. Fontes: [detalhes e preço da associação Apple Developer](https://developer.apple.com/programs/whats-included/), [perfil App Store Connect](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile/), [visão geral do TestFlight](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/) e [envio de builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/).
