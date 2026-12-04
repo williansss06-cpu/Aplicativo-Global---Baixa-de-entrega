@@ -60,6 +60,7 @@ test('badges, atalho em tela cheia e painel lateral acessível ficam no CSS/inte
   const css = fs.readFileSync(path.join(root, 'global-driver-manifests.css'), 'utf8');
   assert.match(html, /id="gdNavMessages"/);
   assert.match(html, /global-driver-manifests\.js\?v=messages-map-alert-20261204/);
+  assert.match(ui, /global-driver-manifests\.css\?v=messages-map-alert-20261204/);
   assert.match(css, /\.gd-conversation-panel/);
   assert.match(css, /\.gd-unread-badge/);
   assert.match(css, /\.gd-message-toast\[data-navigation="true"\]/);

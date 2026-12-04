@@ -59,7 +59,7 @@
   };
   const addStyles = () => {
     if (!document.querySelector('link[data-global-driver-manifest-css]')) {
-      const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'global-driver-manifests.css?v=messages-fix-20261204'; link.dataset.globalDriverManifestCss = '1'; document.head.append(link);
+      const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'global-driver-manifests.css?v=messages-map-alert-20261204'; link.dataset.globalDriverManifestCss = '1'; document.head.append(link);
     }
   };
   const addPage = () => {
