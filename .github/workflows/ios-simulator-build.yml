@@ -1,0 +1,76 @@
+name: Global Driver iOS simulator build (unsigned)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: global-driver-ios-simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-simulator:
+    name: Test and compile iOS simulator app (unsigned)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout native application source
+        uses: actions/checkout@v4
+        with:
+          ref: feature/global-driver-native
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install Capacitor dependencies
+        run: npm ci --prefix mobile
+
+      - name: Run repository tests
+        run: node --test test/*.test.cjs
+
+      - name: Synchronize iOS project and plugins
+        run: npm run cap:sync --prefix mobile
+
+      - name: Ensure no server credentials are bundled
+        shell: bash
+        run: |
+          if grep -RInE 'SUPABASE_SERVICE_ROLE_KEY|SUPABASE_ACCESS_TOKEN|FRETE_PRO_SUPABASE_SECRET_KEY' mobile/www mobile/ios/App/App/public; then
+            echo 'Server-only credential marker found in the mobile bundle.' >&2
+            exit 1
+          fi
+
+      - name: Resolve Swift packages
+        run: xcodebuild -resolvePackageDependencies -project mobile/ios/App/App.xcodeproj -scheme App
+
+      - name: Build unsigned iOS Simulator app
+        run: >-
+          xcodebuild
+          -project mobile/ios/App/App.xcodeproj
+          -scheme App
+          -sdk iphonesimulator
+          -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath mobile/ios/build/DerivedData
+          CODE_SIGNING_ALLOWED=NO
+          build
+
+      - name: Upload simulator app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: global-driver-ios-simulator-unsigned-${{ github.run_number }}
+          path: mobile/ios/build/DerivedData/Build/Products/Debug-iphonesimulator/App.app
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Explain distribution boundary
+        if: success()
+        run: |
+          echo '### iOS simulator build' >> "$GITHUB_STEP_SUMMARY"
+          echo '- Unsigned simulator artifact only; it cannot be installed on a physical iPhone or uploaded to TestFlight.' >> "$GITHUB_STEP_SUMMARY"
+          echo '- Device/TestFlight distribution requires Apple signing assets and App Store Connect configuration.' >> "$GITHUB_STEP_SUMMARY"
+          echo '- No paid services or Apple credentials were configured by this workflow.' >> "$GITHUB_STEP_SUMMARY"
