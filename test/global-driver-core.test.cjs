@@ -434,3 +434,98 @@ test('rota fixa bloqueia janela obrigatória impossível sem trocar silenciosame
   assert.ok(result.violations.some((item) => item.kind === 'appointment_missed'));
   assert.deepEqual(result.sequence, ['stop-b', 'stop-a']);
 });
+
+test('monta uma viagem por paradas, conta NFs separadamente e remove entregas vinculadas do bloco avulso', () => {
+  const detail = {
+    manifest: { id: 'manifest-1', numero_manifesto: '58157', status: 'in_progress' },
+    routes: [{ status: 'active', sequencia: ['stop-b', 'stop-a', 'stop-b'] }],
+    stops: [
+      { id: 'stop-a', sequencia: 1, destinatario: 'Alberto', endereco: 'Rua A' },
+      { id: 'stop-b', sequencia: 2, destinatario: 'Bruno', endereco: 'Rua B' },
+      { id: 'stop-c', sequencia: 3, destinatario: 'Carla', endereco: 'Rua C' }
+    ],
+    invoices: [
+      { id: 'i1', entrega_id: 'd1', parada_id: 'stop-a', numero_nf: '237966', delivery_status: 'entregue' },
+      { id: 'i2', entrega_id: 'd2', parada_id: 'stop-b', numero_nf: '237470', delivery_status: 'pendente' },
+      { id: 'i3', entrega_id: 'd3', parada_id: 'stop-b', numero_nf: '237473', delivery_status: 'pendente' },
+      { id: 'i3', entrega_id: 'd3', parada_id: 'stop-b', numero_nf: '237473', delivery_status: 'pendente' }
+    ]
+  };
+  const view = core.buildDriverTripView([detail], [
+    { id: 'd1', numero_nf: '237966' }, { id: 'd2', numero_nf: '237470' },
+    { id: 'd3', numero_nf: '237473' }, { id: 'standalone', numero_nf: 'AVULSA' }
+  ]);
+  const trip = view.trips[0];
+  assert.deepEqual(trip.stops.map((item) => item.stop.id), ['stop-b', 'stop-a', 'stop-c']);
+  assert.deepEqual(trip.stops[0].invoices.map((invoice) => invoice.numero_nf), ['237470', '237473']);
+  assert.equal(trip.totalInvoices, 3);
+  assert.equal(trip.totalStops, 2);
+  assert.equal(trip.completedInvoices, 1);
+  assert.equal(trip.currentStop.stop.id, 'stop-b');
+  assert.equal(trip.currentStopNumber, 1);
+  assert.equal(trip.currentInvoice.entrega_id, 'd2');
+  assert.equal(trip.progressPercent, 33);
+  assert.deepEqual(view.standaloneDeliveries.map((delivery) => delivery.id), ['standalone']);
+});
+
+test('NF vinculada a manifesto concluído com tentativa malsucedida continua deduplicada como entrega avulsa', () => {
+  const detail = {
+    manifest: { id: 'manifest-completed', numero_manifesto: '58157', status: 'completed' },
+    routes: [{ status: 'active', sequencia: ['stop-a'] }],
+    stops: [{ id: 'stop-a', sequencia: 1 }],
+    invoices: [
+      { id: 'invoice-failed', entrega_id: 'delivery-failed', parada_id: 'stop-a', numero_nf: '237966', delivery_status: 'pendente', attempt_failed: true }
+    ]
+  };
+  const view = core.buildDriverTripView([detail], [
+    { id: 'delivery-failed', numero_nf: '237966' },
+    { id: 'standalone', numero_nf: 'AVULSA' }
+  ]);
+  assert.equal(view.trips.length, 1);
+  assert.equal(view.trips[0].currentInvoice, null);
+  assert.deepEqual(view.standaloneDeliveries.map((delivery) => delivery.id), ['standalone']);
+  assert.ok(view.linkedDeliveryIds.has('delivery-failed'));
+});
+
+test('múltiplas NFs vinculadas à mesma parada contam como uma parada e só avançam quando todas forem resolvidas', () => {
+  const detail = {
+    manifest: { id: 'manifest-2', numero_manifesto: '58157', status: 'in_progress' },
+    routes: [{ status: 'active', sequencia: ['stop-bruno', 'stop-alberto'] }],
+    stops: [
+      { id: 'stop-bruno', sequencia: 1 },
+      { id: 'stop-alberto', sequencia: 2 }
+    ],
+    invoices: [
+      { id: 'i1', entrega_id: 'd1', parada_id: 'stop-bruno', numero_nf: '237470', delivery_status: 'entregue' },
+      { id: 'i2', entrega_id: 'd2', parada_id: 'stop-bruno', numero_nf: '237473', delivery_status: 'pendente' },
+      { id: 'i3', entrega_id: 'd3', parada_id: 'stop-alberto', numero_nf: '237966', delivery_status: 'pendente' }
+    ]
+  };
+  const [trip] = core.buildDriverTripView([detail], []).trips;
+  assert.equal(trip.totalInvoices, 3);
+  assert.equal(trip.totalStops, 2);
+  assert.equal(trip.currentStopNumber, 1);
+  assert.equal(trip.currentInvoice.numero_nf, '237473');
+});
+
+test('agrupa automaticamente NFs com destinatário/endereço normalizados e tempo de atendimento compatível', () => {
+  const invoices = [
+    { invoice_number: '237470', recipient: 'Bruno Medeiros', address: 'Rua A, 100', city: 'Guarulhos', state: 'SP', service_minutes: 15 },
+    { invoice_number: '237473', recipient: 'BRUNO  MEDEIROS', address: 'RUA A 100', city: 'Guarulhos', state: 'sp', service_minutes: 15 },
+    { invoice_number: '237966', recipient: 'Alberto de Marchi Carvalho', address: 'Rua B, 4', city: 'Guarulhos', state: 'SP', service_minutes: 15 }
+  ];
+  assert.deepEqual(core.suggestCompatibleStopGroups(invoices, []).groups, [[0, 1]]);
+});
+
+test('não agrupa quando as janelas de agendamento conflitam, prazo obrigatório é impossível ou há instrução de entrega separada', () => {
+  const invoices = [
+    { recipient: 'Bruno Medeiros', address: 'Rua A, 100', city: 'Guarulhos', state: 'SP', service_minutes: 15 },
+    { recipient: 'Bruno Medeiros', address: 'Rua A, 100', city: 'Guarulhos', state: 'SP', service_minutes: 15 }
+  ];
+  const rule = (kind, target_index, time, scope = 'order') => ({ kind, target_index, scope, required: true, association_status: 'confirmed', date: '2027-02-15', time });
+  const conflictingAppointments = [rule('appointment', 0, '08:00'), rule('appointment', 1, '09:00')];
+  assert.deepEqual(core.suggestCompatibleStopGroups(invoices, conflictingAppointments).groups, []);
+  const incompatibleDeadline = [rule('appointment', 0, '08:00'), rule('deadline', 0, '07:00', 'all_except_order')];
+  assert.deepEqual(core.suggestCompatibleStopGroups(invoices, incompatibleDeadline).groups, []);
+  assert.deepEqual(core.suggestCompatibleStopGroups(invoices, [{ ...rule('appointment', 0, '08:00'), original_text: 'RECEBIMENTO EM HORÁRIOS SEPARADOS' }]).groups, []);
+});

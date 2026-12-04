@@ -10,8 +10,8 @@
   const state = {
     manifests: [], pending: [], details: new Map(), active: null, form: null, invoices: [], rules: [],
     file: null, fileHash: '', fileUrl: '', route: null, routeId: null, sequence: [],
-    driverManifests: [], driverBusy: false, driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null,
-    operationalSettings: null, settingsLoaded: false, settingsLoading: null, completionBusy: false
+    driverManifests: [], completedManifestLinks: [], driverBusy: false, driverDataLoaded: false, driverLoadError: '', driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null,
+    operationalSettings: null, settingsLoaded: false, settingsLoading: null, completionBusy: false, activeTrip: null, autoGroupedInvoiceCount: 0
   };
   const esc = (value = '') => String(value).replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[m]));
   const uuid = () => crypto.randomUUID();
@@ -29,6 +29,23 @@
     return `${fields.year}-${fields.month}-${fields.day}T${fields.hour}:${fields.minute}`;
   };
   const fmt = (value) => value ? new Date(value).toLocaleString('pt-BR', { dateStyle:'short', timeStyle:'short' }) : '—';
+  const activeTripCurrentKey = () => `global-driver-active-trip-current:${legacy.perfil?.user_id||'anonymous'}`;
+  const activeTripStorageKey = (manifestId) => `global-driver-active-trip:${legacy.perfil?.user_id||'anonymous'}:${manifestId}`;
+  const readActiveTrip = (manifestId) => {
+    const userId=legacy.perfil?.user_id;
+    if(!userId)return null;
+    let targetId=manifestId;
+    if(!targetId){try{targetId=localStorage.getItem(activeTripCurrentKey());}catch(_){}targetId||=state.activeTrip?.manifest_id;}
+    if(targetId){try{const saved=JSON.parse(localStorage.getItem(activeTripStorageKey(targetId))||'null');if(saved&&saved.user_id===userId&&String(saved.manifest_id)===String(targetId))return saved;}catch(_){}}
+    return state.activeTrip?.user_id===userId&&(!targetId||String(state.activeTrip.manifest_id)===String(targetId))?state.activeTrip:null;
+  };
+  const saveActiveTrip = (trip) => {
+    const userId=legacy.perfil?.user_id;if(!userId||!trip?.manifest_id)return null;
+    state.activeTrip={...trip,user_id:userId,updated_at:new Date().toISOString()};
+    try{localStorage.setItem(activeTripStorageKey(state.activeTrip.manifest_id),JSON.stringify(state.activeTrip));localStorage.setItem(activeTripCurrentKey(),String(state.activeTrip.manifest_id));}catch(_){showMessage('A viagem está ativa, mas este navegador não conseguiu persistir a retomada local.','gd-alert');}
+    return state.activeTrip;
+  };
+  const clearActiveTrip = (manifestId) => {const saved=readActiveTrip(manifestId);const id=manifestId||saved?.manifest_id;if(id)try{localStorage.removeItem(activeTripStorageKey(id));}catch(_){}if(state.activeTrip?.manifest_id===id)state.activeTrip=null;try{if(!id||localStorage.getItem(activeTripCurrentKey())===String(id))localStorage.removeItem(activeTripCurrentKey());}catch(_){}};
   const invoke = async (body) => {
     const { data, error } = await legacy.sb.functions.invoke('global-manifestos', { body });
     if (error) {
@@ -192,6 +209,9 @@
     state.invoices = (extracted.invoices.length ? extracted.invoices : [{ invoice_number:'', recipient:'', address:'', city:'', state:'', volumes:'', real_weight_kg:'', taxed_weight_kg:'', invoice_value:'', order_number:'', order_number_source:'unknown', service_minutes:'', confirmed:false }]).map((x) => ({ ...x, id:uuid(), stop_id:uuid(), order_number_source:x.order_number_source || 'unknown', service_minutes:settingValue('average_service_minutes'), confirmed:false }));
     state.rules = core.parseOperationalNotes(state.form.original_observations).rules.map((r) => ({ ...r }));
     state.rules.forEach((r) => { if (!r.association_status) r.association_status = 'needs_review'; });
+    state.autoGroupedInvoiceCount=0;
+    const grouping=core.suggestCompatibleStopGroups(state.invoices,state.rules);
+    grouping.groups.forEach((indices)=>{const sharedStop=state.invoices[indices[0]]?.stop_id;if(!sharedStop)return;indices.slice(1).forEach((index)=>{state.invoices[index].stop_id=sharedStop;state.autoGroupedInvoiceCount++;});});
     state.active = state.form.id; state.activeDetail = null; state.route = null; state.routeId = null;
     await renderEditor();
     if (!extracted.original_observations) showMessage('PDF importado. Confira os dados; complete apenas o que não foi identificado com segurança.', 'gd-alert');
@@ -600,41 +620,182 @@
   };
   const openPageHandler = (id) => { document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'); if(id==='manifestos'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().then(loadAdminData).catch(showError); if(id==='config'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().catch(showError); if(id==='gdMonitor'&&legacy.perfil?.perfil==='admin')loadMonitoring().catch(showError); };
 
-  // Driver manifest card state and reorder workflow.
+  // Driver manifesto navigation: one persistent trip per manifesto; legacy deliveries remain for avulsos only.
+  const manifestStatusLabel=(value)=>({released:'Disponível',in_progress:'Em andamento',completed:'Concluído',planned:'Planejado',draft:'Rascunho',cancelled:'Cancelado'}[value]||'Disponível');
+  const deliveryStatusLabel=(invoice)=>invoice.attempt_failed?'Insucesso registrado':invoice.delivery_status==='entregue'?'Entregue':invoice.delivery_status==='not_released'?'Aguardando liberação':'Pendente';
+  const tripForDetail=(detail)=>core.buildDriverTripView([detail],[]).trips[0]||null;
+  const detailForManifest=(id)=>state.driverManifests.find((item)=>String(item.manifest?.id)===String(id))||null;
+  const currentPendingInvoice=(trip)=>trip?.currentInvoice||null;
+  const pauseOtherActiveTrip = (manifestId) => {const current=readActiveTrip();if(current&&String(current.manifest_id)!==String(manifestId)&&current.paused===false){saveActiveTrip({...current,paused:true});window.pararGPS?.();}};
+  const renderDriverCards = () => {
+    const root=document.getElementById('driverHome'); if(!root||legacy.perfil?.perfil!=='motorista')return;
+    if(!state.driverDataLoaded){root.innerHTML=`<h1>Minhas viagens</h1><div class="panel gd-empty">${esc(state.driverLoadError||'Carregando manifestos e entregas…')}</div>`;const tbody=document.getElementById('listaEntregas');if(tbody)tbody.innerHTML='<tr><td colspan="7">Carregando entregas sem duplicidade…</td></tr>';return;}
+    const view=core.buildDriverTripView([...state.driverManifests,...state.completedManifestLinks],legacy.entregas||[]);
+    const tripsHtml=view.trips.filter((trip)=>trip.manifest.status!=='completed').map((trip)=>{
+      const manifest=trip.manifest,detail=trip.detail,active=trip.route;
+      const savedHere=readActiveTrip(manifest.id);
+      const isRunning=manifest.status==='in_progress';
+      const paused=savedHere?savedHere.paused!==false:true;
+      const provisional=!active||active?.fonte==='manual_review'||active?.metricas?.validation_status==='pending';
+      const arrivals=new Map((active?.chegadas||[]).map((item)=>[item.stop_id,item]));
+      const stops=trip.stops.filter((entry)=>entry.invoices.length>0);
+      const current=trip.currentInvoice;
+      const currentStopNo=current?stops.findIndex((entry)=>String(entry.stop.id)===String(current.parada_id))+1:stops.length;
+      const failures=trip.invoices.filter(({invoice})=>invoice.attempt_failed).length;
+      const primary=manifest.status==='completed'?'':isRunning
+        ?`<button type="button" class="btn orange full" data-gd-trip-action="${paused?'resume':'pause'}" data-gd-trip-id="${esc(manifest.id)}">${paused?'RETOMAR VIAGEM':'PAUSAR VIAGEM'}</button>`
+        :`<button type="button" class="btn orange full" data-gd-trip-action="start" data-gd-trip-id="${esc(manifest.id)}">INICIAR VIAGEM</button>`;
+      const stopsHtml=stops.map((entry,index)=>{
+        const stop=entry.stop;
+        const slot=stop?.janela_inicio||stop?.janela_fim?`${fmt(stop.janela_inicio)}${stop.janela_fim&&stop.janela_fim!==stop.janela_inicio?' – '+fmt(stop.janela_fim):''}`:'Sem agendamento registrado';
+        const deadline=stop?.prazo_ate?fmt(stop.prazo_ate):'Sem prazo limite registrado';
+        const arrival=arrivals.get(stop?.id)?.arrival_at;
+        const isCurrent=current&&String(current.parada_id)===String(stop?.id);
+        const notes=(detail.restrictions||[]).filter((rule)=>String(rule.parada_id||'')===String(stop?.id)).map((rule)=>rule.evidencia_original).filter(Boolean);
+        const invoicesHtml=entry.invoices.map((invoice)=>`<div class="gd-trip-invoice"><span>NF ${esc(invoice.numero_nf||'—')} · ${esc(deliveryStatusLabel(invoice))}</span>${invoice.attempt_failed?`<small>Motivo: ${esc(invoice.attempt_failed_reason||'Não informado')} · ${esc(fmt(invoice.attempt_failed_at))}</small>`:''}${invoice.delivery_status==='entregue'&&invoice.entrega_id?`<button type="button" class="gd-smallbtn" data-gd-proof="${esc(invoice.entrega_id)}">Ver comprovante individual</button>`:''}</div>`).join('');
+        return `<li class="${isCurrent?'is-current':''}"><div class="gd-trip-stop-heading"><b>Parada ${index+1}${isCurrent?' · ATUAL':''} — ${esc(stop?.destinatario||entry.invoices[0]?.destinatario||'Destinatário')}</b><small>${esc(stop?.endereco||entry.invoices[0]?.endereco||'Endereço pendente')} · ${esc([stop?.cidade||entry.invoices[0]?.cidade,stop?.uf||entry.invoices[0]?.uf].filter(Boolean).join('/'))}</small><small class="gd-critical-time">Agendamento: ${esc(slot)} · Prazo limite: ${esc(deadline)}${!provisional&&arrival?` · Previsão: ${esc(fmt(arrival))}`:''}</small>${notes.length?`<small>Observação: ${highlightOperationalNotes([...new Set(notes)].join(' · '))}</small>`:''}${invoicesHtml}</div></li>`;
+      }).join('');
+      const observations=manifest.observacoes_originais||'Sem observações operacionais registradas.';
+      const statusLine=current?`Parada ${currentStopNo} de ${trip.totalStops} · NF ${current.numero_nf||'—'} · ${current.destinatario||''}`:failures?`Todas as paradas foram visitadas; ${failures} insucesso(s) registrado(s).`:'Todas as entregas resolvidas.';
+      return `<article class="panel gd-manifestDriver" data-gd-manifest-card="${esc(manifest.id)}"><h2>Manifesto ${esc(manifest.numero_manifesto)} · ${esc(manifestStatusLabel(manifest.status))}</h2>${provisional?'<div class="gd-alert">Rota ainda não validada. Sequência provisória; viabilidade dos horários pendente e sem previsões fictícias.</div>':''}<div class="gd-stat gd-trip-stats"><div><span>Notas fiscais</span><b>${trip.totalInvoices}</b></div><div><span>Paradas</span><b>${trip.totalStops}</b></div><div><span>Progresso</span><b>${trip.completedInvoices}/${trip.totalInvoices}</b></div><div><span>Conclusão</span><b>${trip.progressPercent}%</b></div></div><div class="gd-progress"><span style="width:${trip.progressPercent}%"></span></div>${manifest.status==='in_progress'?`<p class="gd-current-stop"><b>${esc(statusLine)}</b></p>`:''}<h3>Sequência programada</h3><ol class="gd-trip-stops">${stopsHtml}</ol><div class="gd-observations gd-driver-observations"><b>Observações operacionais completas</b><br>${highlightOperationalNotes(observations)}</div><div class="gd-toolbar gd-trip-actions">${primary}${manifest.status!=='completed'?`<button type="button" class="btn ghost" data-gd-driver-reorder="${esc(manifest.id)}">Alterar sequência</button>`:''}</div></article>`;
+    }).join('');
+    const pendingStandalone=view.standaloneDeliveries.filter((delivery)=>String(delivery.status||'pendente')!=='entregue'&&!delivery.confirmado);
+    const avulsoHtml=pendingStandalone.length?`<section class="gd-standalone"><h2>Entregas avulsas</h2>${pendingStandalone.map((delivery)=>`<article class="panel gd-standalone-card"><h3>NF ${esc(delivery.numero_nf||'—')} · ${esc(nomeDestinatario(delivery.destinatario)||'Destinatário')}</h3><p>${esc(delivery.endereco_entrega||'Endereço não cadastrado')} · ${esc([delivery.cidade,delivery.uf].filter(Boolean).join('/'))}</p><button type="button" class="btn orange full" data-gd-single-nav="${esc(delivery.id)}">Iniciar rota avulsa</button></article>`).join('')}</section>`:'';
+    root.innerHTML=`<h1>Minhas viagens</h1><p class="gd-muted">Um manifesto corresponde a uma viagem contínua; notas fiscais vinculadas não aparecem como entregas avulsas.</p>${tripsHtml}${avulsoHtml}${!tripsHtml&&!avulsoHtml?'<div class="panel gd-empty">Tudo certo! Nenhuma viagem ou entrega avulsa pendente.</div>':''}`;
+    const tbody=document.getElementById('listaEntregas');
+    if(tbody&&typeof window.row==='function')tbody.innerHTML=view.standaloneDeliveries.map((delivery)=>window.row(delivery)).join('');
+    root.querySelectorAll('[data-gd-trip-action]').forEach((button)=>button.addEventListener('click',async()=>{
+      try{
+        const action=button.dataset.gdTripAction,id=button.dataset.gdTripId;
+        if(action==='start')await startDriverTrip(id);
+        else if(action==='resume')await resumeDriverTrip(id);
+        else if(action==='pause')pauseDriverTrip(id);
+      }catch(error){showError(error);}
+    }));
+    root.querySelectorAll('[data-gd-single-nav]').forEach((button)=>button.addEventListener('click',async()=>{
+      try{if(typeof window.abrirRotaEntrega!=='function')throw new Error('A navegação não está disponível.');await window.abrirRotaEntrega(button.dataset.gdSingleNav);}
+      catch(error){showError(error);}
+    }));
+    root.querySelectorAll('[data-gd-proof]').forEach((button)=>button.addEventListener('click',()=>window.abrirComprovante?.(button.dataset.gdProof)));
+    root.querySelectorAll('[data-gd-driver-reorder]').forEach((button)=>button.addEventListener('click',()=>openReorder(button.dataset.gdDriverReorder)));
+  };
+
+  const renderTripRouteContext = (detail,trip,invoice) => {
+    const routePage=document.getElementById('rotaIntegrada');if(!routePage||!invoice)return;
+    const stops=trip.stops.filter((entry)=>entry.invoices.length>0);
+    const stopIndex=stops.findIndex((entry)=>String(entry.stop.id)===String(invoice.parada_id));
+    const stop=stops[stopIndex]?.stop||{};
+    const summary=document.getElementById('rotaResumo');
+    const routeSummary=`Manifesto ${detail.manifest.numero_manifesto} · Parada ${stopIndex+1} de ${trip.totalStops} · NF ${invoice.numero_nf} · ${invoice.destinatario||stop.destinatario||''}`;
+    if(summary)summary.textContent=routeSummary;
+    let context=document.getElementById('gdTripRouteSummary');
+    if(!context){context=document.createElement('div');context.id='gdTripRouteSummary';context.className='gd-trip-route-summary';document.getElementById('mapaInterno')?.insertAdjacentElement('beforebegin',context);}
+    context.textContent=routeSummary;
+    let note=document.getElementById('gdTripRouteNotes');
+    if(!note){note=document.createElement('div');note.id='gdTripRouteNotes';note.className='gd-observations gd-driver-observations';document.getElementById('mapaInterno')?.insertAdjacentElement('beforebegin',note);}
+    note.innerHTML=`<b>Observações operacionais do manifesto</b><br>${highlightOperationalNotes(detail.manifest.observacoes_originais||'Sem observações operacionais registradas.')}`;
+    note.classList.remove('gd-hidden');
+    let controls=document.getElementById('gdTripRouteControls');
+    if(!controls){controls=document.createElement('div');controls.id='gdTripRouteControls';controls.className='gd-toolbar';document.getElementById('rotaAviso')?.insertAdjacentElement('afterend',controls);}
+    controls.innerHTML='<button type="button" class="btn ghost" id="gdTripFailure">Registrar tentativa sem entrega</button><span class="gd-muted">A NF permanece pendente; a tentativa fica registrada na auditoria.</span>';
+    document.getElementById('gdTripFailure')?.addEventListener('click',()=>recordTripFailure(detail.manifest.id,invoice.entrega_id));
+  };
+
   const refreshDriver = async () => {
     if(legacy.perfil?.perfil!=='motorista'||state.driverBusy)return;
     state.driverBusy=true;
     try{
       const listed=await loadAllList();
-      const active=listed.manifests.filter((m)=>['released','in_progress','completed'].includes(m.status)).sort((a,b)=>Number(a.status==='completed')-Number(b.status==='completed')).slice(0,12);
-      const details=await Promise.all(active.map((m)=>invoke({action:'get',id:m.id}).catch(()=>null)));
-      state.driverManifests=details.filter(Boolean);
+      if(listed.truncated)throw new Error('A lista excedeu o limite seguro de 5.000 manifestos; atualização bloqueada para evitar duplicidade entre NFs vinculadas e avulsas.');
+      const active=listed.manifests.filter((m)=>['released','in_progress'].includes(m.status));
+      const completedWithPending=listed.manifests.filter((m)=>m.status==='completed'&&Number(m.entregas_total||0)>Number(m.entregas_concluidas||0));
+      const details=await mapLimit([...active,...completedWithPending],8,(m)=>invoke({action:'get',id:m.id}).catch(()=>null));
+      if(details.some((detail)=>!detail))throw new Error('Um ou mais detalhes de manifesto não foram carregados; atualização bloqueada para evitar duplicidade.');
+      state.driverManifests=details.filter((detail)=>['released','in_progress'].includes(detail.manifest?.status));
+      state.completedManifestLinks=details.filter((detail)=>detail.manifest?.status==='completed');
+      state.driverDataLoaded=true;state.driverLoadError='';
+      for(const detail of state.driverManifests){
+        const trip=tripForDetail(detail);
+        if(detail.manifest.status==='in_progress'&&!trip?.currentInvoice){
+          try{const result=await invoke({action:'complete-manifest',id:detail.manifest.id});if(result.completed?.status==='completed')detail.manifest.status='completed';}catch(error){console.warn('Conclusão da viagem pendente:',error.message);}
+        }
+      }
       renderDriverCards();
-    }catch(error){console.warn('Manifestos do motorista:',error.message);}finally{state.driverBusy=false;}
+    }catch(error){console.warn('Manifestos do motorista:',error.message);state.driverLoadError='Não foi possível carregar os manifestos. Atualize a tela ou solicite apoio à central; as NFs não foram exibidas como avulsas para evitar duplicidade.';renderDriverCards();}finally{state.driverBusy=false;}
   };
-  const renderDriverCards = () => {
-    const root=document.getElementById('driverHome'); if(!root||legacy.perfil?.perfil!=='motorista')return;
-    root.querySelectorAll('.gd-manifestDriver').forEach((e)=>e.remove());
-    if(!state.driverManifests.length)return;
-    const html=state.driverManifests.map((d)=>{
-      const manifest=d.manifest, active=(d.routes||[]).find((r)=>r.status==='active');
-      const sequence=active?.sequencia||d.stops.map((s)=>s.id);
-      const byStop=new Map(d.stops.map((s)=>[s.id,s]));
-      const byInvoice=new Map(d.invoices.map((i)=>[i.id,i]));
-      const ordered=sequence.flatMap((sid)=>d.invoices.filter((i)=>i.parada_id===sid).map((i)=>({invoice:i,stop:byStop.get(sid)})));
-      const done=ordered.filter((x)=>x.invoice.delivery_status==='entregue').length;
-      const next=ordered.find((x)=>x.invoice.delivery_status!=='entregue');
-      const percent=ordered.length?Math.round(done/ordered.length*100):0;
-      const routeArrival=new Map((active?.chegadas||[]).map((x)=>[x.stop_id,x]));
-      const provisional=active?.fonte==='manual_review'||active?.metricas?.validation_status==='pending';
-      const nextStop=next?.stop;const appointment=nextStop?.janela_inicio||nextStop?.janela_fim?`${fmt(nextStop.janela_inicio)}–${fmt(nextStop.janela_fim)}`:'Sem horário de recebimento cadastrado';const deadline=nextStop?.prazo_ate?fmt(nextStop.prazo_ate):'Sem prazo cadastrado';
-      const observations=manifest.observacoes_originais||'Sem observações operacionais registradas.';
-      return `<div class="panel gd-manifestDriver"><h2>Manifesto ${esc(manifest.numero_manifesto)} · ${esc(manifest.status)}</h2>${provisional?'<div class="gd-alert">Rota ainda não validada. A sequência é provisória; não há horários estimados. Confira as observações operacionais.</div>':''}<div class="gd-stat"><div><span>Total</span><b>${ordered.length}</b></div><div><span>Realizadas</span><b>${done}</b></div><div><span>Pendentes</span><b>${ordered.length-done}</b></div><div><span>Conclusão</span><b>${percent}%</b></div></div><div class="gd-progress"><span style="width:${percent}%"></span></div><p><b>Próxima entrega:</b> ${esc(next?.invoice.destinatario||'Todas concluídas')}</p>${next?`<p>NF ${esc(next.invoice.numero_nf)} · ${esc([next.invoice.cidade,next.invoice.uf].filter(Boolean).join('/'))}<br>${esc(next.invoice.endereco)}<br>Volumes: ${esc(next.invoice.volumes??'—')}<br>Agendamento: ${esc(appointment)} · prazo limite: ${esc(deadline)}${!provisional&&routeArrival.get(next.stop?.id)?.arrival_at?`<br>Chegada estimada: ${esc(fmt(routeArrival.get(next.stop?.id)?.arrival_at))}`:''}</p><button class="btn orange full" data-gd-start-delivery="${esc(next.invoice.entrega_id)}" data-gd-start-manifest="${esc(manifest.id)}">Iniciar próxima entrega</button>`:''}<h3>Sequência sugerida</h3><div class="gd-list">${ordered.map((x,i)=>{const stop=x.stop;const slot=stop?.janela_inicio||stop?.janela_fim?`${fmt(stop.janela_inicio)}–${fmt(stop.janela_fim)}`:'Sem agendamento registrado';const due=stop?.prazo_ate?fmt(stop.prazo_ate):'Sem prazo limite registrado';const arrival=routeArrival.get(stop?.id)?.arrival_at;const stopNotes=(d.restrictions||[]).filter((r)=>r.parada_id===stop?.id||r.manifesto_entrega_id===x.invoice.id).map((r)=>r.evidencia_original).filter(Boolean);const pending=x.invoice.delivery_status!=='entregue';return `<div class="gd-order-item"><b>${i+1}.</b><div class="gd-order-text"><b>${esc(x.invoice.destinatario||'Destinatário pendente')}</b><small>NF ${esc(x.invoice.numero_nf||'—')} · ${esc(x.invoice.volumes??'—')} volume(s) · ${esc(x.invoice.delivery_status||'pendente')}</small><small>${esc(x.invoice.endereco||'Endereço pendente')} · ${esc([x.invoice.cidade,x.invoice.uf].filter(Boolean).join('/'))}</small><small class="gd-critical-time">Agendamento: ${esc(slot)} · Prazo limite: ${esc(due)}${!provisional&&arrival?` · Chegada estimada: ${esc(fmt(arrival))}`:''}</small>${stopNotes.length?`<small>Observação operacional: ${highlightOperationalNotes([...new Set(stopNotes)].join(' · '))}</small>`:''}</div>${pending&&x.invoice.entrega_id?`<button type="button" class="btn ghost gd-navigate" data-gd-navigate="${esc(x.invoice.entrega_id)}">Navegar</button>`:''}</div>`;}).join('')}</div><div class="gd-observations gd-driver-observations"><b>Observações operacionais completas</b><br>${highlightOperationalNotes(observations)}</div><div class="gd-toolbar">${manifest.status==='completed'?'':`<button class="btn ghost" data-gd-driver-reorder="${esc(manifest.id)}">Alterar sequência</button>`}<span class="gd-muted">Interaja somente após parar em local seguro. O navegador pode limitar GPS em segundo plano.${provisional?'':' Horários são estimativas da rota, não garantia de chegada.'}</span></div></div>`;
-    }).join('');
-    root.insertAdjacentHTML('beforeend',html);
-    root.querySelectorAll('[data-gd-start-delivery]').forEach((b)=>b.addEventListener('click',async()=>{try{if(!b.dataset.gdStartDelivery||!b.dataset.gdStartManifest||!window.iniciarBaixa)return;await invoke({action:'start-manifest',id:b.dataset.gdStartManifest});await window.iniciarBaixa(b.dataset.gdStartDelivery);refreshDriver();}catch(error){showError(error);}}));
-    root.querySelectorAll('[data-gd-navigate]').forEach((b)=>b.addEventListener('click',async()=>{try{if(!b.dataset.gdNavigate||typeof window.abrirRotaEntrega!=='function')throw new Error('A navegação individual não está disponível.');await window.abrirRotaEntrega(b.dataset.gdNavigate);}catch(error){showError(error);}}));
-    root.querySelectorAll('[data-gd-driver-reorder]').forEach((b)=>b.addEventListener('click',()=>openReorder(b.dataset.gdDriverReorder)));
+
+  const openTripNavigation = async (detail,trip,invoice) => {
+    if(!invoice?.entrega_id)throw new Error('A próxima NF ainda não está vinculada a uma entrega válida.');
+    if(!(legacy.entregas||[]).some((delivery)=>String(delivery.id)===String(invoice.entrega_id)))await legacy.carregarEntregas();
+    if(!(legacy.entregas||[]).some((delivery)=>String(delivery.id)===String(invoice.entrega_id)))throw new Error('A entrega individual da próxima NF não está disponível para este motorista. Peça à central para verificar o vínculo.');
+    const current={manifest_id:detail.manifest.id,current_delivery_id:invoice.entrega_id,paused:false};
+    saveActiveTrip(current);
+    if(typeof window.abrirRotaEntrega!=='function')throw new Error('A navegação integrada não está disponível.');
+    await window.abrirRotaEntrega(invoice.entrega_id);
+    renderTripRouteContext(detail,trip,invoice);
+  };
+  const startDriverTrip = async (manifestId) => {
+    const detail=detailForManifest(manifestId);const trip=detail&&tripForDetail(detail);const invoice=currentPendingInvoice(trip);
+    if(!detail||!invoice)throw new Error('Não há NFs pendentes nesta viagem.');
+    const observations=String(detail.manifest.observacoes_originais||'Sem observações operacionais registradas.');
+    if(!window.confirm(`Antes de iniciar, leia as observações completas exibidas no cartão do manifesto.\n\n${observations}\n\nDeclaro que li e estou ciente dos agendamentos, horários-limite e exigências operacionais. Iniciar a viagem?`))return;
+    pauseOtherActiveTrip(manifestId);
+    await invoke({action:'start-manifest',id:manifestId,acknowledged:true});
+    saveActiveTrip({manifest_id:manifestId,current_delivery_id:invoice.entrega_id,paused:true});
+    try{await openTripNavigation(detail,trip,invoice);}catch(error){renderDriverCards();refreshDriver();throw error;}
+    refreshDriver();
+  };
+  const resumeDriverTrip = async (manifestId) => {
+    const detail=detailForManifest(manifestId);const trip=detail&&tripForDetail(detail);
+    if(!detail||!trip)throw new Error('Não foi possível recuperar a viagem. Atualize a tela e tente novamente.');
+    const saved=readActiveTrip(manifestId);const savedInvoice=saved?detail.invoices.find((item)=>String(item.entrega_id)===String(saved.current_delivery_id)):null;
+    const invoice=savedInvoice&&savedInvoice.delivery_status!=='entregue'&&!savedInvoice.attempt_failed?savedInvoice:currentPendingInvoice(trip);
+    if(!invoice){await invoke({action:'complete-manifest',id:manifestId});clearActiveTrip(manifestId);await legacy.carregarEntregas();return;}
+    pauseOtherActiveTrip(manifestId);
+    if(savedInvoice&&savedInvoice.parada_id===invoice.parada_id&&typeof window.iniciarBaixa==='function'&&saved?.resume_proof===true){window.iniciarBaixa(invoice.entrega_id);return;}
+    await openTripNavigation(detail,trip,invoice);
+  };
+  const pauseDriverTrip = (manifestId) => {
+    const saved=readActiveTrip(manifestId)||{};saveActiveTrip({...saved,manifest_id:manifestId,paused:true});
+    window.pararGPS?.();
+    renderDriverCards();
+  };
+  const handleTripOutcome = async (manifestId,deliveryId) => {
+    await legacy.carregarEntregas();
+    const refreshed=await invoke({action:'get',id:manifestId});
+    state.driverManifests=state.driverManifests.map((detail)=>detail.manifest.id===manifestId?refreshed:detail);
+    const trip=tripForDetail(refreshed);const completed=refreshed.invoices.find((invoice)=>String(invoice.entrega_id)===String(deliveryId));
+    const next=currentPendingInvoice(trip);
+    if(!next){
+      if(refreshed.manifest.status!=='completed')await invoke({action:'complete-manifest',id:manifestId});
+      clearActiveTrip(manifestId);
+      await legacy.show('entregas');
+      renderDriverCards();
+      return true;
+    }
+    const sameStop=completed&&String(completed.parada_id)===String(next.parada_id);
+    saveActiveTrip({manifest_id:manifestId,current_delivery_id:next.entrega_id,paused:false,resume_proof:sameStop});
+    if(sameStop&&typeof window.iniciarBaixa==='function')window.iniciarBaixa(next.entrega_id);
+    else await openTripNavigation(refreshed,trip,next);
+    renderDriverCards();
+    return true;
+  };
+  const recordTripFailure = async (manifestId,deliveryId) => {
+    if(!deliveryId)throw new Error('NF sem entrega individual vinculada.');
+    const reason=window.prompt('Motivo da tentativa sem entrega (ex.: destinatário ausente, local fechado):');
+    if(reason===null)return;
+    const attemptReason=String(reason).trim();if(attemptReason.length<5)throw new Error('Descreva o motivo em pelo menos cinco caracteres.');
+    await invoke({action:'delivery-attempt-failed',manifest_id:manifestId,delivery_id:deliveryId,attempt_id:uuid(),reason:attemptReason});
+    const refreshed=await invoke({action:'get',id:manifestId});
+    state.driverManifests=state.driverManifests.map((detail)=>detail.manifest.id===manifestId?refreshed:detail);
+    const trip=tripForDetail(refreshed);const next=currentPendingInvoice(trip);
+    if(!next){
+      await invoke({action:'complete-manifest',id:manifestId});clearActiveTrip(manifestId);await legacy.show('entregas');renderDriverCards();return;
+    }
+    saveActiveTrip({manifest_id:manifestId,current_delivery_id:next.entrega_id,paused:false});
+    if(String(next.parada_id)===String(refreshed.invoices.find((item)=>String(item.entrega_id)===String(deliveryId))?.parada_id)&&typeof window.iniciarBaixa==='function')window.iniciarBaixa(next.entrega_id);
+    else await openTripNavigation(refreshed,trip,next);
+    renderDriverCards();
   };
 
   const scheduleDriverRefresh = () => {
@@ -662,6 +823,12 @@
     if(typeof originalShow==='function')window.show=function(id,button){originalShow(id,button);openPageHandler(id);};
     const originalRender=window.renderEntregas;
     if(typeof originalRender==='function')window.renderEntregas=function(){originalRender();if(legacy.perfil?.perfil==='motorista'){ensureDriverRealtime();renderDriverCards();refreshDriver();}};
+    const originalNavToggle=window.ativarNav;
+    if(typeof originalNavToggle==='function')window.ativarNav=function(...args){const result=originalNavToggle.apply(this,args);const saved=readActiveTrip();if(saved)saveActiveTrip({...saved,paused:!legacy.navigationActive});return result;};
+    const originalCloseRoute=window.fecharRota;
+    if(typeof originalCloseRoute==='function')window.fecharRota=function(...args){const saved=readActiveTrip();if(saved)saveActiveTrip({...saved,paused:true});const result=originalCloseRoute.apply(this,args);renderDriverCards();return result;};
+    const originalOpenRoute=window.abrirRotaEntrega;
+    if(typeof originalOpenRoute==='function')window.abrirRotaEntrega=async function(id,...args){const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(id)){document.getElementById('gdTripRouteNotes')?.remove();document.getElementById('gdTripRouteControls')?.remove();}return originalOpenRoute.call(this,id,...args);};
     if(legacy.perfil?.perfil==='admin'){addNavigation();}
     if(legacy.perfil?.perfil==='motorista'){ensureDriverRealtime();refreshDriver();}
     document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&legacy.perfil?.perfil==='motorista')scheduleDriverRefresh();});
@@ -675,7 +842,7 @@
       const detail=state.driverManifests.find((d)=>d.manifest.id===manifestId)||await invoke({action:'get',id:manifestId});
       const active=(detail.routes||[]).find((r)=>r.status==='active');
       const current=(active?.sequencia||detail.stops.map((s)=>s.id)).map(String);
-      const completed=new Set(detail.invoices.filter((i)=>i.delivery_status==='entregue').map((i)=>i.parada_id));
+      const completed=new Set(detail.invoices.filter((i)=>i.delivery_status==='entregue'||i.attempt_failed===true).map((i)=>i.parada_id));
       reorderContext={detail,manifestId,current,sequence:current.slice(),completed,preview:null,location:null};
       renderReorder();document.getElementById('gdReorderModal').hidden=false;
     }catch(error){showError(error);}
@@ -777,5 +944,5 @@
   };
 
   // Expose only the safe UI hooks needed by the legacy app.
-  window.GlobalDriverManifestos={renderDriverHome:()=>refreshDriver(),refresh:()=>legacy.perfil?.perfil==='admin'?loadAdminData():refreshDriver(),onShow:openPageHandler};
+  window.GlobalDriverManifestos={renderDriverHome:()=>refreshDriver(),refresh:()=>legacy.perfil?.perfil==='admin'?loadAdminData():refreshDriver(),onShow:openPageHandler,isCurrentManifestDelivery:(deliveryId)=>{const saved=readActiveTrip();const detail=saved&&detailForManifest(saved.manifest_id);return Boolean(saved&&String(saved.current_delivery_id)===String(deliveryId)&&detail?.invoices?.some((invoice)=>String(invoice.entrega_id)===String(deliveryId)&&invoice.delivery_status!=='entregue'&&!invoice.attempt_failed));},onDeliverySaved:async(deliveryId)=>{const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(deliveryId))return false;return handleTripOutcome(saved.manifest_id,deliveryId);},onDeliveryAttemptFailed:async(deliveryId)=>{const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(deliveryId)||!detailForManifest(saved.manifest_id))return false;await recordTripFailure(saved.manifest_id,deliveryId);return true;}};
 })();

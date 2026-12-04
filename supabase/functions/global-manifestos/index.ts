@@ -106,19 +106,21 @@ async function restrictionAudit(db: any, manifestId: string) {
 
 async function detail(db: any, manifest: any, includePdf = false, adminView = false) {
   const auditQuery = adminView ? restrictionAudit(db, manifest.id) : Promise.resolve({ data: [], error: null });
-  const [stops, invoices, restrictions, routes, changes, audit] = await Promise.all([
+  const [stops, invoices, restrictions, routes, changes, audit, attempts] = await Promise.all([
     db.from("global_manifesto_paradas").select("*").eq("manifesto_id", manifest.id).order("sequencia"),
     db.from("global_manifesto_entregas").select("*").eq("manifesto_id", manifest.id).order("criado_em"),
     db.from("global_manifesto_restricoes").select("*").eq("manifesto_id", manifest.id).order("criado_em"),
     db.from("global_manifesto_rotas").select("*").eq("manifesto_id", manifest.id).order("versao", { ascending: false }),
     db.from("global_manifesto_alteracoes").select("*").eq("manifesto_id", manifest.id).order("criado_em", { ascending: false }),
     auditQuery,
+    db.from("global_manifesto_rota_auditoria").select("detalhes,registrado_em").eq("manifesto_id", manifest.id)
+      .eq("evento", "delivery_attempt_failed").order("registrado_em", { ascending: false }).limit(5000),
   ]);
   if (audit.error?.message === "HISTORICO_AUDITORIA_LIMITE_100000") {
     console.error("[global-manifestos] restriction audit history reached safe read limit", JSON.stringify({ cap: 100000 }));
     throw Object.assign(new Error("O histórico de confirmações deste manifesto atingiu o limite seguro de leitura; a liberação foi bloqueada para preservar a auditoria."), { status: 503 });
   }
-  for (const r of [stops, invoices, restrictions, routes, changes, audit]) if (r.error) throw Object.assign(new Error("Falha ao consultar dados do manifesto"), { status: 500 });
+  for (const r of [stops, invoices, restrictions, routes, changes, audit, attempts]) if (r.error) throw Object.assign(new Error("Falha ao consultar dados do manifesto"), { status: 500 });
   const invoiceRows = invoices.data || [];
   const deliveryIds = invoiceRows.map((item: any) => item.entrega_id).filter(Boolean);
   let deliveryStatus: Record<string, { status: string; completed_at: string | null }> = {};
@@ -138,12 +140,20 @@ async function detail(db: any, manifest: any, includePdf = false, adminView = fa
   const routeRows = routes.data || [];
   const changeRows = changes.data || [];
   const restrictionRows = restrictions.data || [];
+  const latestAttemptByInvoice = new Map();
+  for (const attempt of attempts.data || []) {
+    const details = attempt.detalhes && typeof attempt.detalhes === "object" ? attempt.detalhes : {};
+    const invoiceId = String(details.invoice_id || "");
+    if (invoiceId && !latestAttemptByInvoice.has(invoiceId)) latestAttemptByInvoice.set(invoiceId, { ...details, attempted_at: attempt.registrado_em });
+  }
   return {
     manifest: safeManifest,
     stops: adminView ? stopRows : stopRows.map((s: any) => ({ id: s.id, sequencia: s.sequencia, destinatario: s.destinatario, endereco: s.endereco, cidade: s.cidade, uf: s.uf, latitude: s.latitude, longitude: s.longitude, minutos_atendimento: s.minutos_atendimento, janela_inicio: s.janela_inicio, janela_fim: s.janela_fim, prazo_ate: s.prazo_ate, parada_descanso_permitida: s.parada_descanso_permitida })),
     invoices: invoiceRows.map((item: any) => {
       const progress = item.entrega_id ? deliveryStatus[item.entrega_id] : null;
-      return { ...(adminView ? item : { id: item.id, parada_id: item.parada_id, numero_nf: item.numero_nf, serie: item.serie, destinatario: item.destinatario, endereco: item.endereco, cidade: item.cidade, uf: item.uf, volumes: item.volumes, peso_real_kg: item.peso_real_kg, peso_taxado_kg: item.peso_taxado_kg, entrega_id: item.entrega_id }), delivery_status: progress?.status || (item.entrega_id ? "pendente" : "not_released"), delivery_completed_at: progress?.completed_at || null };
+      const attempt = latestAttemptByInvoice.get(String(item.id));
+      const failed = !!attempt && String(attempt.delivery_id || "") === String(item.entrega_id || "") && progress?.status !== "entregue";
+      return { ...(adminView ? item : { id: item.id, parada_id: item.parada_id, numero_nf: item.numero_nf, serie: item.serie, destinatario: item.destinatario, endereco: item.endereco, cidade: item.cidade, uf: item.uf, volumes: item.volumes, peso_real_kg: item.peso_real_kg, peso_taxado_kg: item.peso_taxado_kg, entrega_id: item.entrega_id }), delivery_status: progress?.status || (item.entrega_id ? "pendente" : "not_released"), delivery_completed_at: progress?.completed_at || null, attempt_failed: failed, attempt_failed_reason: failed ? String(attempt.reason || "") : null, attempt_failed_at: failed ? attempt.attempted_at : null };
     }),
     restrictions: adminView ? restrictionRows : restrictionRows.map((r: any) => ({ id: r.id, parada_id: r.parada_id, manifesto_entrega_id: r.manifesto_entrega_id, tipo: r.tipo, escopo: r.escopo, referencia_pedido: r.referencia_pedido, obrigatoria: r.obrigatoria, associacao_status: r.associacao_status, regra: r.regra, evidencia_original: r.evidencia_original })),
     routes: adminView ? routeRows : routeRows.map((r: any) => ({ id: r.id, versao: r.versao, status: r.status, sequencia: r.sequencia, chegadas: r.chegadas, metricas: r.metricas, fonte: r.fonte, trafego_considerado: r.trafego_considerado, calculada_em: r.calculada_em })),
@@ -613,9 +623,56 @@ Deno.serve(async (req: Request) => {
     if (op === "start-manifest") {
       if (profile.perfil !== "motorista") throw Object.assign(new Error("Somente o motorista atribuído pode iniciar o manifesto"), { status: 403 });
       const manifest = await authorizeManifest(db, profile, String(body.id || ""));
-      const { data, error } = await db.rpc("global_manifesto_iniciar", { p_ator: user.id, p_manifesto: manifest.id });
+      if (body.acknowledged !== true) throw Object.assign(new Error("Leia as observações operacionais e confirme ciência antes de iniciar a viagem"), { status: 400 });
+      const observations = String(manifest.observacoes_originais || "");
+      const observationsHash = hashHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(observations)));
+      const { data, error } = await db.rpc("global_manifesto_iniciar_com_ciencia", {
+        p_ator: user.id, p_manifesto: manifest.id, p_ciente: true, p_observacoes_sha256: observationsHash,
+      });
       if (error) throw Object.assign(new Error("O manifesto não pôde ser iniciado"), { status: 409 });
       return response(req, { ok: true, started: data });
+    }
+
+    if (op === "delivery-attempt-failed") {
+      if (profile.perfil !== "motorista") throw Object.assign(new Error("Somente o motorista atribuído pode registrar tentativa de entrega"), { status: 403 });
+      const manifest = await authorizeManifest(db, profile, String(body.manifest_id || ""));
+      if (manifest.status !== "in_progress") throw Object.assign(new Error("Inicie a viagem antes de registrar uma tentativa"), { status: 409 });
+      if (!uuid(body.delivery_id) || !uuid(body.attempt_id)) throw Object.assign(new Error("Identificador de tentativa inválido"), { status: 400 });
+      const reason = String(body.reason || "").trim();
+      if (reason.length < 5 || reason.length > 500) throw Object.assign(new Error("Informe um motivo entre 5 e 500 caracteres"), { status: 400 });
+      const { data: invoice, error: invoiceError } = await db.from("global_manifesto_entregas")
+        .select("id,numero_nf,entrega_id").eq("manifesto_id", manifest.id).eq("entrega_id", body.delivery_id).maybeSingle();
+      if (invoiceError || !invoice) throw Object.assign(new Error("NF não pertence a este manifesto"), { status: 404 });
+      const { data: delivery, error: deliveryError } = await db.from("global_entregas")
+        .select("id,status,motorista_id").eq("id", invoice.entrega_id).maybeSingle();
+      if (deliveryError || !delivery || delivery.motorista_id !== user.id) throw Object.assign(new Error("Entrega não atribuída a este motorista"), { status: 404 });
+      if (delivery.status === "entregue") throw Object.assign(new Error("A NF já foi baixada como entregue; não é possível registrar insucesso"), { status: 409 });
+      const { data: duplicate, error: duplicateError } = await db.from("global_manifesto_rota_auditoria")
+        .select("id").eq("manifesto_id", manifest.id).eq("evento", "delivery_attempt_failed")
+        .contains("detalhes", { attempt_id: body.attempt_id }).maybeSingle();
+      if (duplicateError) throw Object.assign(new Error("Não foi possível verificar a tentativa anterior"), { status: 500 });
+      if (duplicate) return response(req, { ok: true, duplicate: true, attempt_id: body.attempt_id });
+      const tripDetail = await detail(db, manifest, false, false);
+      const activeTrip = CORE.buildDriverTripView([tripDetail], []).trips[0];
+      if (!activeTrip?.currentInvoice || String(activeTrip.currentInvoice.id) !== String(invoice.id) || String(activeTrip.currentInvoice.entrega_id) !== String(delivery.id)) {
+        throw Object.assign(new Error("Registre tentativa somente para a próxima NF da viagem"), { status: 409 });
+      }
+      const attemptedAt = new Date().toISOString();
+      const { error: auditError } = await db.from("global_manifesto_rota_auditoria").insert({
+        manifesto_id: manifest.id, ator_id: user.id, evento: "delivery_attempt_failed",
+        detalhes: { attempt_id: body.attempt_id, invoice_id: invoice.id, delivery_id: delivery.id, invoice_number: invoice.numero_nf, reason, attempted_at: attemptedAt },
+        registrado_em: attemptedAt,
+      });
+      if (auditError) throw Object.assign(new Error("A tentativa malsucedida não pôde ser registrada"), { status: 409 });
+      return response(req, { ok: true, attempt_id: body.attempt_id, attempted_at: attemptedAt, delivery_status: delivery.status });
+    }
+
+    if (op === "complete-manifest") {
+      if (profile.perfil !== "motorista") throw Object.assign(new Error("Somente o motorista atribuído pode concluir a viagem"), { status: 403 });
+      const manifest = await authorizeManifest(db, profile, String(body.id || ""));
+      const { data, error } = await db.rpc("global_manifesto_concluir_com_tentativas", { p_ator: user.id, p_manifesto: manifest.id });
+      if (error) throw Object.assign(new Error("A viagem só pode ser concluída depois que todas as NFs forem entregues ou tiverem insucesso auditado"), { status: 409 });
+      return response(req, { ok: true, completed: data });
     }
 
     if (op === "calculate-route" || op === "save-route") {

@@ -662,6 +662,171 @@
     return /^[a-f0-9]{64}$/.test(hash) && (entries || []).some((entry) => String(entry.source_sha256 || '').toLowerCase() === hash);
   }
 
+  const destinationIdentity = (value) => fold(clean(value)).replace(/[^A-Z0-9]/g, '');
+  const NOT_GROUPABLE = /\bNAO\s+(?:ACEIT(?:A|AR)\s+)?(?:AGRUPAR|CONSOLIDAR)\b|\b(?:ENTREGA|RECEBIMENTO|HORARIOS?)\b.{0,35}\bSEPARAD[AO]S?\b|\bUMA\s+NF\s+(?:POR|A CADA)\s+VEZ\b/;
+
+  function invoiceConstraint(invoice, index, rules) {
+    let start = invoice?.window_start ? businessEpoch(String(invoice.window_start)) : -Infinity;
+    let end = invoice?.window_end ? businessEpoch(String(invoice.window_end)) : Infinity;
+    let deadline = invoice?.deadline_at ? businessEpoch(String(invoice.deadline_at)) : Infinity;
+    if ((!Number.isFinite(start) && start !== -Infinity) || (!Number.isFinite(end) && end !== Infinity) || (!Number.isFinite(deadline) && deadline !== Infinity)) return null;
+    for (const rule of rules || []) {
+      if (rule?.required === false || rule?.obrigatoria === false) continue;
+      const target = Number.isInteger(rule?.target_index) ? rule.target_index : Number.isInteger(rule?.targetIndex) ? rule.targetIndex : null;
+      const scope = String(rule?.scope || rule?.escopo || '');
+      const kind = String(rule?.kind || rule?.tipo || '');
+      const association = String(rule?.association_status || rule?.associacao_status || '');
+      if (['appointment', 'deadline'].includes(kind) && !['confirmed', 'matched_from_document'].includes(association)) return null;
+      if (['appointment', 'deadline'].includes(kind) && target === null && scope !== 'manifesto') return null;
+      if (kind === 'appointment' && target === index) {
+        const local = rule.at_local || (rule.date && rule.time ? `${rule.date}T${rule.time}` : null);
+        const epoch = typeof local === 'string' ? businessEpoch(local) : NaN;
+        if (!Number.isFinite(epoch)) return null;
+        start = Math.max(start, epoch); end = Math.min(end, epoch);
+      }
+      if (kind === 'deadline') {
+        const applies = scope === 'manifesto' || scope === 'all_except_order' && target !== null && index !== target || scope === 'order' && target === index;
+        if (!applies) continue;
+        const local = rule.at_local || (rule.date && rule.time ? `${rule.date}T${rule.time}` : null);
+        const epoch = typeof local === 'string' ? businessEpoch(local) : NaN;
+        if (!Number.isFinite(epoch)) return null;
+        deadline = Math.min(deadline, epoch);
+      }
+    }
+    return { start, end, deadline };
+  }
+
+  function stopPairCompatibility(first, second, firstIndex, secondIndex, invoices, rules) {
+    const identity = (invoice) => [invoice?.recipient, invoice?.address, invoice?.city, invoice?.state].map(destinationIdentity);
+    const a = identity(first), b = identity(second);
+    if (a.some((part) => !part) || b.some((part) => !part) || a.some((part, index) => part !== b[index])) return { compatible: false, reason: 'destinatário ou endereço não coincide' };
+    const serviceA = first?.service_minutes, serviceB = second?.service_minutes;
+    const hasServiceA = serviceA !== null && serviceA !== undefined && serviceA !== '';
+    const hasServiceB = serviceB !== null && serviceB !== undefined && serviceB !== '';
+    if (!hasServiceA || !hasServiceB || Number(serviceA) !== Number(serviceB)) return { compatible: false, reason: 'tempo de atendimento desconhecido ou diferente' };
+    const receivingA = destinationIdentity(first?.receiving_conditions || first?.receiving_condition || first?.delivery_conditions || '');
+    const receivingB = destinationIdentity(second?.receiving_conditions || second?.receiving_condition || second?.delivery_conditions || '');
+    if (receivingA !== receivingB) return { compatible: false, reason: 'condições de recebimento diferentes ou incompletas' };
+    const evidence = (rules || []).map((rule) => fold(rule?.original_text || rule?.evidence || rule?.evidencia_original || '')).join(' ');
+    if (NOT_GROUPABLE.test(evidence)) return { compatible: false, reason: 'observação exige entregas separadas' };
+    const constraintsA = invoiceConstraint(first, firstIndex, rules);
+    const constraintsB = invoiceConstraint(second, secondIndex, rules);
+    if (!constraintsA || !constraintsB) return { compatible: false, reason: 'vínculo ou horário obrigatório ainda não está confirmado' };
+    const start = Math.max(constraintsA.start, constraintsB.start);
+    const end = Math.min(constraintsA.end, constraintsB.end);
+    const deadline = Math.min(constraintsA.deadline, constraintsB.deadline);
+    if (start > end || start > deadline) return { compatible: false, reason: 'agendamentos ou prazos não têm janela comum' };
+    return { compatible: true, reason: '' };
+  }
+
+  function suggestCompatibleStopGroups(invoices, rules) {
+    const entries = Array.isArray(invoices) ? invoices : [];
+    const buckets = new Map();
+    entries.forEach((invoice, index) => {
+      const key = [invoice?.recipient, invoice?.address, invoice?.city, invoice?.state].map(destinationIdentity).join('|');
+      if (key === '|||') return;
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(index);
+    });
+    const groups = [];
+    const skipped = [];
+    for (const indices of buckets.values()) {
+      if (indices.length < 2) continue;
+      const clusters = [];
+      for (const index of indices) {
+        const invoice = entries[index];
+        const compatibleCluster = clusters.find((cluster) => cluster.every((otherIndex) => stopPairCompatibility(invoice, entries[otherIndex], index, otherIndex, entries, rules).compatible));
+        if (compatibleCluster) compatibleCluster.push(index);
+        else {
+          if (clusters.length) {
+            const reason = stopPairCompatibility(invoice, entries[indices[0]], index, indices[0], entries, rules).reason;
+            if (reason) skipped.push({ indices: [indices[0], index], reason });
+          }
+          clusters.push([index]);
+        }
+      }
+      clusters.filter((cluster) => cluster.length > 1).forEach((cluster) => groups.push(cluster));
+    }
+    return { groups, skipped };
+  }
+
+  function invoiceResolved(invoice) {
+    return invoice?.attempt_failed === true || ['entregue', 'insucesso', 'failed'].includes(String(invoice?.delivery_status || '').toLowerCase());
+  }
+
+  function invoiceDelivered(invoice) {
+    return String(invoice?.delivery_status || '').toLowerCase() === 'entregue';
+  }
+
+  function buildDriverTripView(manifestDetails, individualDeliveries) {
+    const linkedDeliveryIds = new Set();
+    const trips = (manifestDetails || []).filter((detail) => detail?.manifest?.id).map((detail) => {
+      const invoices = Array.isArray(detail.invoices) ? detail.invoices : [];
+      const stops = Array.isArray(detail.stops) ? detail.stops : [];
+      const stopById = new Map(stops.map((stop) => [String(stop.id), stop]));
+      const invoiceIds = new Set();
+      const invoicesByStop = new Map();
+      invoices.forEach((invoice) => {
+        if (invoice.entrega_id) linkedDeliveryIds.add(String(invoice.entrega_id));
+        const invoiceId = String(invoice.id || `${invoice.parada_id}:${invoice.numero_nf || ''}`);
+        if (invoiceIds.has(invoiceId)) return;
+        invoiceIds.add(invoiceId);
+        const stopId = String(invoice.parada_id || '');
+        if (!invoicesByStop.has(stopId)) invoicesByStop.set(stopId, []);
+        invoicesByStop.get(stopId).push(invoice);
+      });
+
+      const route = (detail.routes || []).find((candidate) => candidate.status === 'active');
+      const routeSequence = Array.isArray(route?.sequencia) ? route.sequencia : [];
+      const stopIds = [];
+      const seenStops = new Set();
+      for (const item of routeSequence) {
+        const id = String(item && typeof item === 'object' ? item.id || item.stop_id || '' : item || '');
+        if (id && stopById.has(id) && !seenStops.has(id)) {
+          seenStops.add(id);
+          stopIds.push(id);
+        }
+      }
+      stops.slice().sort((a, b) => Number(a.sequencia || 0) - Number(b.sequencia || 0)).forEach((stop) => {
+        const id = String(stop.id);
+        if (!seenStops.has(id)) {
+          seenStops.add(id);
+          stopIds.push(id);
+        }
+      });
+
+      const orderedStops = stopIds.map((id) => ({
+        stop: stopById.get(id),
+        invoices: invoicesByStop.get(id) || []
+      }));
+      const deliveryStops = orderedStops.filter((entry) => entry.invoices.length > 0);
+      const orderedInvoices = orderedStops.flatMap((entry) => entry.invoices.map((invoice) => ({ invoice, stop: entry.stop })));
+      const completedInvoices = orderedInvoices.filter(({ invoice }) => invoiceDelivered(invoice)).length;
+      const currentStopIndex = deliveryStops.findIndex((entry) => entry.invoices.some((invoice) => !invoiceResolved(invoice)));
+      const currentStop = currentStopIndex >= 0 ? deliveryStops[currentStopIndex] : null;
+      const currentInvoice = currentStop?.invoices.find((invoice) => !invoiceResolved(invoice)) || null;
+      const completedStops = deliveryStops.filter((entry) => entry.invoices.every(invoiceResolved)).length;
+      return {
+        detail,
+        manifest: detail.manifest,
+        route,
+        stops: orderedStops,
+        invoices: orderedInvoices,
+        totalInvoices: orderedInvoices.length,
+        totalStops: deliveryStops.length,
+        completedInvoices,
+        completedStops,
+        progressPercent: orderedInvoices.length ? Math.round(completedInvoices / orderedInvoices.length * 100) : 0,
+        currentStopIndex,
+        currentStopNumber: currentStopIndex >= 0 ? currentStopIndex + 1 : deliveryStops.length,
+        currentStop,
+        currentInvoice
+      };
+    });
+    const standaloneDeliveries = (individualDeliveries || []).filter((delivery) => !linkedDeliveryIds.has(String(delivery.id)));
+    return { trips, standaloneDeliveries, linkedDeliveryIds };
+  }
+
   function restrictionAssociationAudited(restriction, entries) {
     if (!restriction || restriction.associacao_status !== 'confirmed' || !restriction.id || !restriction.manifesto_entrega_id || !restriction.confirmada_por || !restriction.confirmada_em) return false;
     const confirmedAt = Date.parse(restriction.confirmada_em);
@@ -693,5 +858,5 @@
     return scope === 'manifesto';
   }
 
-  return Object.freeze({ fold, clean, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, restrictionAssociationAudited, restrictionAssociationShapeValid });
+  return Object.freeze({ fold, clean, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid });
 });
