@@ -689,12 +689,12 @@
     const routeSummary=`Manifesto ${detail.manifest.numero_manifesto} · Parada ${stopIndex+1} de ${trip.totalStops} · NF ${invoice.numero_nf} · ${invoice.destinatario||stop.destinatario||''}`;
     if(summary)summary.textContent=routeSummary;
     let context=document.getElementById('gdTripRouteSummary');
-    if(!context){context=document.createElement('div');context.id='gdTripRouteSummary';context.className='gd-trip-route-summary';document.getElementById('mapaInterno')?.insertAdjacentElement('beforebegin',context);}
+    if(!context){context=document.createElement('div');context.id='gdTripRouteSummary';context.className='gd-trip-route-summary';document.getElementById('navTop')?.append(context);}
     context.textContent=routeSummary;
     let note=document.getElementById('gdTripRouteNotes');
-    if(!note){note=document.createElement('div');note.id='gdTripRouteNotes';note.className='gd-observations gd-driver-observations';document.getElementById('mapaInterno')?.insertAdjacentElement('beforebegin',note);}
-    note.innerHTML=`<b>Observações operacionais do manifesto</b><br>${highlightOperationalNotes(detail.manifest.observacoes_originais||'Sem observações operacionais registradas.')}`;
-    note.classList.remove('gd-hidden');
+    if(!note){note=document.createElement('div');note.id='gdTripRouteNotes';note.className='gd-hidden';document.getElementById('navTop')?.append(note);}
+    note.innerHTML=`<b>Observações operacionais completas do manifesto</b><br>${highlightOperationalNotes(detail.manifest.observacoes_originais||'Sem observações operacionais registradas.')}`;
+    note.setAttribute('aria-hidden','true');
     let controls=document.getElementById('gdTripRouteControls');
     if(!controls){controls=document.createElement('div');controls.id='gdTripRouteControls';controls.className='gd-toolbar';document.getElementById('rotaAviso')?.insertAdjacentElement('afterend',controls);}
     controls.innerHTML='<button type="button" class="btn ghost" id="gdTripFailure">Registrar tentativa sem entrega</button><span class="gd-muted">A NF permanece pendente; a tentativa fica registrada na auditoria.</span>';

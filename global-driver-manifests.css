@@ -23,3 +23,32 @@
 
 #rotaIntegrada.nav-expand #gdTripRouteNotes{flex:none;max-height:min(22vh,180px);overflow:auto;margin:4px 8px;padding:8px 10px;font-size:12px;line-height:1.4}#rotaIntegrada.nav-expand #gdTripRouteControls{flex:none;margin:2px 8px;padding:4px 0}#rotaIntegrada.nav-expand #gdTripRouteControls .gd-muted{font-size:11px}
 .gd-trip-route-summary{display:none}.gd-trip-route-summary:not(:empty){font-weight:800;line-height:1.3;overflow-wrap:anywhere;background:#fff3d1;color:#563400;border-left:4px solid #f58220;padding:9px 10px;margin:0 0 7px;border-radius:7px}.driver-mode #rotaIntegrada.nav-expand #gdTripRouteSummary{display:block;flex:none;margin:4px 8px 0;font-size:13px}
+/* Mobile navigation: map-first, compact and scroll-free. */
+#rotaIntegrada.nav-expand.gd-navigation-page{height:var(--nav-height,100dvh)!important;max-height:var(--nav-height,100dvh)!important;overflow:hidden!important;background:#111c2b!important}
+#rotaIntegrada.nav-expand.gd-navigation-page>.panel.gd-navigation-panel{box-sizing:border-box;display:flex!important;flex-direction:column!important;gap:0!important;height:100%!important;min-height:0!important;padding:env(safe-area-inset-top,0px) 10px calc(env(safe-area-inset-bottom,0px) + 7px)!important;background:#111c2b!important;color:#fff!important;overflow:hidden!important}
+#rotaIntegrada.nav-expand.gd-navigation-page>h1,#rotaIntegrada.nav-expand.gd-navigation-page>#rotaResumo{display:none!important}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-top{flex:0 0 auto;min-width:0;padding:7px 4px 8px;background:#111c2b;color:#fff;line-height:1.25}
+#rotaIntegrada.nav-expand.gd-navigation-page #gdTripRouteSummary{display:block!important;margin:0 0 5px;padding:0;background:none;color:#fff;border:0;font-size:12px;font-weight:700;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-turn{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+#rotaIntegrada.nav-expand.gd-navigation-page #navInstrucao{font-size:clamp(17px,4.8vw,22px);line-height:1.15;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rotaIntegrada.nav-expand.gd-navigation-page #navTurnDistance{flex:0 0 auto;font-size:15px;font-weight:800;color:#ffc66d}
+#rotaIntegrada.nav-expand.gd-navigation-page #navStreet{margin-top:3px;font-size:13px;color:#d9e1ea;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rotaIntegrada.nav-expand.gd-navigation-page #mapaInterno{order:1;flex:1 1 0!important;min-height:0!important;width:100%;height:auto!important;margin:0!important;border-radius:12px!important;overflow:hidden;touch-action:pan-x pan-y}
+#rotaIntegrada.nav-expand.gd-navigation-page #navMetricas{order:2;flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;padding:7px 0 5px;color:#fff;background:#111c2b}
+#rotaIntegrada.nav-expand.gd-navigation-page #navMetricas>div{min-width:0;text-align:center;line-height:1.2}
+#rotaIntegrada.nav-expand.gd-navigation-page #navMetricas small{display:block;color:#b9c4d1;font-size:10px}
+#rotaIntegrada.nav-expand.gd-navigation-page #navMetricas b{display:block;margin-top:2px;font-size:14px;white-space:nowrap}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-controls{order:3;flex:0 0 43px;display:flex;align-items:center;justify-content:center;gap:10px;padding:2px 0 5px;position:relative}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-icon{display:grid;place-items:center;width:38px;height:38px;padding:0;border:1px solid #526175;border-radius:50%;background:#26364a;color:#fff;font-size:19px;font-weight:800;line-height:1;cursor:pointer;touch-action:manipulation}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-icon:focus-visible,#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-menu button:focus-visible{outline:3px solid #ffc66d;outline-offset:2px}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-menu-wrap{position:relative}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-menu{position:absolute;right:0;bottom:46px;z-index:10000;display:flex;flex-direction:column;min-width:min(260px,80vw);padding:5px;border:1px solid #45566b;border-radius:12px;background:#152337;box-shadow:0 8px 24px #0008}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-menu[hidden]{display:none!important}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-menu button{min-height:42px;padding:9px 12px;border:0;border-radius:8px;background:transparent;color:#fff;text-align:left;font-size:14px;touch-action:manipulation}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-menu button:hover{background:#2b3d54}
+#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-arrived{order:4;flex:0 0 50px;min-height:50px!important;width:100%;margin:0!important;border-radius:12px;font-size:16px;font-weight:900;letter-spacing:.03em;touch-action:manipulation}
+#rotaIntegrada.nav-expand.gd-navigation-page #rotaAviso,#rotaIntegrada.nav-expand.gd-navigation-page #gdTripRouteNotes,#rotaIntegrada.nav-expand.gd-navigation-page #gdTripRouteControls{display:none!important}
+.gd-nav-marker-shell{background:transparent!important;border:0!important}
+.gd-nav-arrow{width:34px;height:34px;display:grid;place-items:center;color:#fff;font-size:31px;line-height:1;text-shadow:0 1px 4px #001a3d,0 0 2px #001a3d;transform-origin:50% 55%;filter:drop-shadow(0 1px 2px #000)}
+@media(max-height:620px){#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-top{padding-top:3px;padding-bottom:4px}#rotaIntegrada.nav-expand.gd-navigation-page #navMetricas{padding:4px 0 2px}#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-controls{flex-basis:38px;padding:0 0 3px}#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-icon{width:34px;height:34px}#rotaIntegrada.nav-expand.gd-navigation-page .gd-nav-arrived{flex-basis:44px;min-height:44px!important}}
+@media(prefers-reduced-motion:reduce){#rotaIntegrada.nav-expand.gd-navigation-page *{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
