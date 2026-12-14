@@ -36,7 +36,7 @@ function monitorHarness() {
     getElementById(id) { return id === 'gdMonitorMap' ? mapNode : null; }
   };
   const window = { GlobalDriverCore: {}, GlobalDriverLegacy: {}, L: leaflet };
-  const injection = `window.__monitorTest = { state, parseMonitorCoordinate, monitorGeoPoint, monitorTimestampLabel, monitorElapsedLabel, gpsSignalInfo, getMonitorGps, monitorTarget, monitorRiskLabel, renderMonitorMap };`;
+  const injection = `window.__monitorTest = { state, parseMonitorCoordinate, monitorGeoPoint, monitorTimestampLabel, monitorElapsedLabel, gpsSignalInfo, getMonitorGps, monitorTarget, monitorRiskLabel, isMonitorOperationalManifest, renderMonitorMap };`;
   const close = '\n})();';
   const closeAt = uiSource.lastIndexOf(close);
   assert.notEqual(closeAt, -1, 'o módulo deve manter o fechamento da IIFE reconhecível');
@@ -45,6 +45,16 @@ function monitorHarness() {
   vm.runInNewContext(instrumented, context, { filename: 'global-driver-manifests.js' });
   return { api: window.__monitorTest, calls, mapNode };
 }
+
+test('Torre operacional não lista manifesto concluído e mantém statuses operacionais', () => {
+  const { api } = monitorHarness();
+  assert.match(uiSource, /state\.monitorData=allDetails\.filter\(d=>isMonitorOperationalManifest\(d\.manifest\)\)/);
+  assert.equal(api.isMonitorOperationalManifest({ status: 'planned' }), true);
+  assert.equal(api.isMonitorOperationalManifest({ status: 'released' }), true);
+  assert.equal(api.isMonitorOperationalManifest({ status: 'in_progress' }), true);
+  assert.equal(api.isMonitorOperationalManifest({ status: 'completed' }), false);
+  assert.equal(api.isMonitorOperationalManifest({ status: 'cancelled' }), false);
+});
 
 test('coordenadas nulas, vazias, fora de faixa e 0,0 não são posições GPS válidas', () => {
   const { api } = monitorHarness();
@@ -116,6 +126,16 @@ test('sem coordenada real, o mapa não inventa posição nem enquadra 0,0', () =
   assert.match(mapNode.innerHTML, /Nenhuma coordenada válida registrada/);
 });
 
+test('sem manifesto operacional, o mapa não exibe alerta GPS de operação encerrada', () => {
+  const { api, calls, mapNode } = monitorHarness();
+  api.state.monitorData = [];
+  api.state.monitorSelected = null;
+  api.renderMonitorMap();
+  assert.match(mapNode.innerHTML, /Nenhum manifesto em aberto para exibir/);
+  assert.doesNotMatch(mapNode.innerHTML, /Nenhuma coordenada válida/);
+  assert.equal(calls.setView.length, 0);
+});
+
 test('risco de ETA e disponibilidade GPS são estados independentes', () => {
   const { api } = monitorHarness();
   const now = Date.now();
@@ -139,5 +159,5 @@ test('captura e envio de GPS também rejeitam coordenadas não utilizáveis', ()
   assert.match(indexSource, /function pontoCoordenadoValido\(latitude,longitude\)/);
   assert.match(indexSource, /const ponto=pontoCoordenadoValido\(p\?\.coords\?\.latitude,p\?\.coords\?\.longitude\)/);
   assert.match(indexSource, /const origem=pontoCoordenadoValido\(p\.coords\.latitude,p\.coords\.longitude\)/);
-  assert.match(indexSource, /global-driver-manifests\.js\?v=manifest-stop-location-20261204/);
+  assert.match(indexSource, /global-driver-manifests\.js\?v=tower-active-only-20261214/);
 });
