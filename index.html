@@ -216,16 +216,16 @@ body.nav-screen{overflow:hidden!important}
  <div class="panel baixa-only"><h2>2. Recebedor</h2><div class="grid2"><div><label>Nome *</label><input id="recNome"></div><input id="recDoc" type="hidden" value=""></div><label>Função/Setor</label><input id="recFunc"><label>Observações / ressalvas</label><textarea id="obs"></textarea></div>
  <div class="panel baixa-only"><h2 class="evidence-heading">3. Evidências</h2><div class="grid2 evidence-clock"><div><label>Data</label><input id="data" type="date"></div><div><label>Hora</label><input id="hora" type="time"></div></div>
   <label class="evidence-gps-label">GPS</label><div class="actions evidence-gps-actions"><button class="btn ghost" onclick="gps()">📍 Capturar localização</button></div><div id="gpsStatus" class="status">Não capturado.</div>
-  <label class="evidence-photo-label">Foto do local da entrega</label><div class="driver-only photo-example"><svg viewBox="0 0 300 120" width="100%" role="img" aria-label="Exemplo ilustrado de fachada e portaria"><rect width="300" height="120" fill="#edf2f6"/><path d="M25 96V35L150 12 275 35V96Z" fill="#cbd5e1" stroke="#64748b" stroke-width="2"/><rect x="105" y="45" width="90" height="51" fill="#64748b"/><rect x="210" y="55" width="40" height="41" fill="#fff" stroke="#64748b"/><path d="M0 97H300" stroke="#64748b" stroke-width="3"/><path d="M15 35V15H45 M255 15H285V35 M15 85V105H45 M255 105H285V85" fill="none" stroke="#f58220" stroke-width="4"/></svg><small>Exemplo ilustrativo: fachada ou portaria</small></div>
-<input id="foto" class="camera-input" type="file" accept="image/*" capture="environment">
-<label for="foto" class="camera-btn"><span class="icon">📷</span><span>Tirar foto do local</span></label>
-<img id="fotoPreview" alt="Prévia da foto">
+  <label class="evidence-photo-label">Foto do comprovante (alternativa à assinatura)</label><div class="driver-only photo-example"><small>Envie uma imagem legível do comprovante/canhoto desta entrega. Se não tiver a foto, colete a assinatura na próxima etapa.</small></div>
+<input id="foto" class="camera-input" type="file" accept="image/*">
+<label for="foto" class="camera-btn"><span class="icon">📷</span><span>Fotografar ou escolher comprovante</span></label>
+<img id="fotoPreview" alt="Prévia do comprovante">
  </div>
- <div class="panel baixa-only"><h2>4. Assinatura</h2><div class="sub">O recebedor assina com o dedo.</div>
+ <div class="panel baixa-only"><h2>4. Assinatura (alternativa à foto)</h2><div class="sub">Opcional quando a foto do comprovante estiver anexada.</div>
   <div class="sig-summary">
     <button type="button" class="btn darkbtn full" onclick="abrirAssinatura()">✍️ Coletar assinatura</button>
     <img id="sigPreview" class="sig-preview" alt="Prévia da assinatura">
-    <div id="sigStatus" class="status">Assinatura ainda não coletada.</div>
+    <div id="sigStatus" class="status">Assinatura opcional se houver foto do comprovante.</div>
   </div>
  </div>
  <div class="panel"><h2 id="finalizacaoTitulo">5. Finalização</h2><label style="font-weight:normal"><input id="aceite" type="checkbox" style="width:auto"> Confirmo o recebimento da mercadoria conforme informações e ressalvas acima.</label><button id="salvarBtn" class="btn orange full" onclick="salvarEntrega()">Finalizar e salvar entrega</button><div id="saveStatus" class="status">Aguardando preenchimento.</div></div>
@@ -578,10 +578,12 @@ async function salvarEntrega(){
    await carregarEntregas();show('entregas');return;
   }
   if(!entregaEmBaixa)throw Error('Selecione uma entrega pendente em Minhas Entregas.');
-  if(!foto.files[0]){driverStep(1);throw Error('Fotografe o local da entrega.');}if(!recNome.value.trim()||!assinou||!aceite.checked)throw Error('Informe o recebedor, assinatura e confirmação.');
+  if(!recNome.value.trim())throw Error('Informe o nome do recebedor.');
+  if(!foto.files[0]&&!assinou){driverStep(1);throw Error('Anexe uma foto do comprovante ou colete a assinatura.');}
+  if(!aceite.checked)throw Error('Confirme o recebimento da mercadoria.');
   salvarBtn.disabled=true;saveStatus.textContent='Salvando comprovante...';
   const id=entregaEmBaixa.id,base=`${perfil.user_id}/${id}`;
-  const sigPath=await up(`${base}/assinatura.png`,blob(sigConfirmedData));
+  const sigPath=assinou?await up(`${base}/assinatura.png`,blob(sigConfirmedData)):(entregaEmBaixa.assinatura_path||null);
   let fotoPath=entregaEmBaixa.foto_path||null;
   if(foto.files[0])fotoPath=await up(`${base}/foto_${clean(foto.files[0].name)}`,foto.files[0]);
   const payload={recebedor_nome:recNome.value.trim(),recebedor_documento:null,recebedor_funcao:recFunc.value||null,observacoes:obs.value||null,latitude:coords?.lat??null,longitude:coords?.lng??null,precisao_gps:coords?.acc??null,assinatura_path:sigPath,foto_path:fotoPath,confirmado:true,entregue_em:new Date().toISOString(),status:'entregue'};
@@ -716,8 +718,8 @@ function statusAcao(x){
 function row(x){return `<tr><td>${esc(x.numero_nf)}</td><td>${esc(nomeDestinatario(x.destinatario))}</td><td>${esc(x.motorista_nome||'')}</td><td>${esc(String(x.entregue_em||x.created_at||'').slice(0,10))}</td><td>${statusAcao(x)}</td><td>${proofButton(x)}</td></tr>`}
 let driverStage=0;
 function renderDriverHome(){const a=entregasCache.filter(x=>x.motorista_id===perfil.user_id&&statusEntrega(x)!=='entregue').sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at)));const el=document.getElementById('driverHome');el.innerHTML='<h1>Minhas entregas</h1><p>'+a.length+' entrega(s) aguardando você</p>'+ (a.length?a.map((x,i)=>'<div class="panel"><small>'+(i===0?'PRÓXIMA ENTREGA':'ENTREGA '+(i+1))+'</small><h2>'+esc(nomeDestinatario(x.destinatario))+'</h2><p>NF '+esc(x.numero_nf)+' · '+esc([x.cidade,x.uf].filter(Boolean).join(' - '))+'</p><p>'+esc(x.endereco_entrega||'Endereço não cadastrado')+'</p><button class="btn orange" onclick="abrirRotaEntrega(\''+esc(x.id)+'\')">Iniciar viagem</button></div>').join(''):'<div class="panel">Tudo certo! Nenhuma entrega pendente.</div>');}
-function driverStep(n){driverStage=n;const panels=[...document.querySelectorAll('#nova > .panel')];panels.forEach((p,i)=>p.classList.toggle('driver-current',i===n+1));const titles=['Quem recebeu a mercadoria?','Fotografe o local da entrega','Peça a assinatura','Confirme a entrega'];const hints=['Informe o nome do recebedor.','Fotografe a fachada, portaria ou entrada do local. Evite incluir pessoas.','O recebedor deve assinar com o dedo.','Confira e finalize.'];document.getElementById('driverProgress').textContent='Etapa '+(n+1)+' de 4';document.getElementById('driverProgressBar').style.setProperty('--progress',((n+1)*25)+'%');if(n===1){const now=new Date();data.value=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');hora.value=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');gps();}document.getElementById('driverTitle').textContent=titles[n];document.getElementById('driverHint').textContent=hints[n];document.querySelector('#driverControls button:first-child').classList.toggle('hidden',n===3);document.querySelector('#driverControls button:nth-child(2)').classList.toggle('hidden',n===0);window.scrollTo(0,0);}
-function driverNext(){if(driverStage===0&&!recNome.value.trim()){alert('Informe o nome de quem recebeu.');recNome.focus();return}if(driverStage===1&&!foto.files[0]){alert("Tire uma foto do local da entrega antes de continuar.");return}if(driverStage===2&&!assinou){alert('Colete a assinatura antes de continuar.');return}if(driverStage<3)driverStep(driverStage+1);}
+function driverStep(n){driverStage=n;const panels=[...document.querySelectorAll('#nova > .panel')];panels.forEach((p,i)=>p.classList.toggle('driver-current',i===n+1));const titles=['Quem recebeu a mercadoria?','Foto do comprovante (opcional)','Assinatura (opcional se houver foto)','Confirme a entrega'];const hints=['Informe o nome do recebedor.','Envie uma imagem legível do comprovante/canhoto. Se preferir, pode assinar na próxima etapa.','Confira: '+(foto.files[0]?'a foto foi anexada e a assinatura é opcional.':'você pode assinar aqui ou voltar e anexar a foto do comprovante.'),'Confira e finalize.'];document.getElementById('driverProgress').textContent='Etapa '+(n+1)+' de 4';document.getElementById('driverProgressBar').style.setProperty('--progress',((n+1)*25)+'%');if(n===1){const now=new Date();data.value=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');hora.value=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');gps();}document.getElementById('driverTitle').textContent=titles[n];document.getElementById('driverHint').textContent=hints[n];document.querySelector('#driverControls button:first-child').classList.toggle('hidden',n===3);document.querySelector('#driverControls button:nth-child(2)').classList.toggle('hidden',n===0);window.scrollTo(0,0);}
+function driverNext(){if(driverStage===0&&!recNome.value.trim()){alert('Informe o nome de quem recebeu.');recNome.focus();return}if(driverStage===2&&!foto.files[0]&&!assinou){alert('Anexe uma foto do comprovante ou colete a assinatura.');return}if(driverStage<3)driverStep(driverStage+1);}
 function renderEntregas(){
  if(perfil?.perfil==="motorista")renderDriverHome();
  let s=(busca?.value||'').toLowerCase(),a=entregasCache.filter(x=>((x.numero_nf||'')+' '+(x.destinatario||'')).toLowerCase().includes(s));

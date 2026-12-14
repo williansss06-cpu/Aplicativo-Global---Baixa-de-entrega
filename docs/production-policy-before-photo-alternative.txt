@@ -1,0 +1,14 @@
+Global Driver — baseline da policy RLS antes da migration de alternativa foto/assinatura
+Data da consulta: 2026-12-14
+Projeto Supabase: gdlgceoliupjinkgunxe
+Tabela: public.global_entregas
+Policy: global_entregas_motorista_update
+Consulta somente leitura por Supabase MCP (get_policy_definitions).
+Condições observadas no WITH CHECK:
+- motorista_id = (SELECT auth.uid())
+- status = 'entregue'
+- confirmado = true
+- recebedor_nome IS NOT NULL
+- assinatura_path IS NOT NULL
+Alteração proposta: somente a última condição torna-se (assinatura_path IS NOT NULL OR foto_path IS NOT NULL).
+A policy USING que exige propriedade do motorista e linha ainda pendente permanece inalterada. A migration não altera dados históricos.
