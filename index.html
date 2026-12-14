@@ -66,32 +66,12 @@ table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:11px 8px
 
 
 /* Touch e câmera no celular */
-#sig{touch-action:none!important;-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important}
 .camera-input{position:absolute!important;left:-10000px!important;width:1px!important;height:1px!important;opacity:0!important}
 .camera-btn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:52px;border:1px solid #cfd6dc;border-radius:9px;background:#f8fafc;color:#172033;font-weight:700;font-size:14px}
 .camera-btn .icon{font-size:24px}
-#fotoPreview{display:none;width:100%;max-height:260px;object-fit:cover;border-radius:10px;margin-top:10px}
+#fotoPreview,#fotoComprovantePreview{display:none;width:100%;max-height:260px;object-fit:cover;border-radius:10px;margin-top:10px}
 
-/* Assinatura mobile em tela ampliada */
-.sig-summary{border:1px solid #dce1e6;border-radius:10px;background:#fafbfc;padding:12px}
-.sig-preview{display:none;width:100%;max-height:150px;object-fit:contain;background:#fff;border:1px solid #dce1e6;border-radius:9px;margin:10px 0}
-.sig-modal{position:fixed;inset:0;z-index:9999;background:rgba(5,10,18,.92);display:flex;align-items:center;justify-content:center;padding:14px}
-.sig-modal.hidden{display:none!important}
-.sig-dialog{width:min(900px,100%);background:#fff;border-radius:16px;padding:14px;box-shadow:0 20px 80px #0008}
-.sig-dialog h2{margin:0 0 4px;font-size:20px}
-.sig-help{font-size:13px;color:#667085;margin-bottom:10px}
-.sig-pad-wrap{position:relative;width:100%;height:min(58vh,430px);min-height:280px;border:2px solid #a8b0b8;border-radius:12px;overflow:hidden;background:#fff}
-#sig{display:block;width:100%;height:100%;border:0;border-radius:0;background:#fff;touch-action:none!important;overscroll-behavior:contain;-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important}
-.sig-actions{display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:8px;margin-top:12px}
-body.sig-open{overflow:hidden;touch-action:none}
-@media(max-width:600px){
- .sig-modal{padding:0;align-items:stretch}
- .sig-dialog{width:100%;height:100dvh;border-radius:0;padding:12px;display:flex;flex-direction:column}
- .sig-pad-wrap{height:auto;min-height:0;flex:1}
- .sig-actions{grid-template-columns:1fr 1fr}
- .sig-actions .confirmar{grid-column:1/-1}
-}
-
+body.proof-open{overflow:hidden;touch-action:none}
 
 /* Visualização gerencial de comprovantes */
 .comprov-btn{padding:7px 10px;border:0;border-radius:8px;background:#111827;color:#fff;font-weight:700;cursor:pointer}
@@ -101,7 +81,7 @@ body.sig-open{overflow:hidden;touch-action:none}
 .proof-head{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:14px}
 .proof-head h2{margin:0}
 .proof-close{border:0;background:#eef1f4;border-radius:9px;padding:9px 13px;font-weight:800;cursor:pointer}
-.proof-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.proof-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .proof-card{border:1px solid #dce1e6;border-radius:12px;padding:12px;background:#fafbfc}
 .proof-card h3{margin:0 0 10px}
 .proof-img{display:block;width:100%;max-height:420px;object-fit:contain;background:#fff;border-radius:9px;border:1px solid #e2e5e9}
@@ -213,19 +193,17 @@ body.nav-screen{overflow:hidden!important}
  <div class="panel baixa-only"><h2>2. Recebedor</h2><div class="grid2"><div><label>Nome *</label><input id="recNome"></div><input id="recDoc" type="hidden" value=""></div><label>Função/Setor</label><input id="recFunc"><label>Observações / ressalvas</label><textarea id="obs"></textarea></div>
  <div class="panel baixa-only"><h2 class="evidence-heading">3. Evidências</h2><div class="grid2 evidence-clock"><div><label>Data</label><input id="data" type="date"></div><div><label>Hora</label><input id="hora" type="time"></div></div>
   <label class="evidence-gps-label">GPS</label><div class="actions evidence-gps-actions"><button class="btn ghost" onclick="gps()">📍 Capturar localização</button></div><div id="gpsStatus" class="status">Não capturado.</div>
-  <label class="evidence-photo-label">Foto do comprovante (alternativa à assinatura)</label><div class="driver-only photo-example"><small>Envie uma imagem legível do comprovante/canhoto desta entrega. Se não tiver a foto, colete a assinatura na próxima etapa.</small></div>
-<input id="foto" class="camera-input" type="file" accept="image/*">
-<label for="foto" class="camera-btn"><span class="icon">📷</span><span>Fotografar ou escolher comprovante</span></label>
-<img id="fotoPreview" alt="Prévia do comprovante">
+  <label class="evidence-photo-label">Foto do local da entrega *</label><div class="driver-only photo-example"><small>Tire uma foto nítida do local da entrega. Esta imagem é diferente do comprovante de recebimento.</small></div>
+<input id="foto" class="camera-input" type="file" accept="image/*" capture="environment">
+<label for="foto" class="camera-btn"><span class="icon">📷</span><span>Tirar foto do local</span></label>
+<img id="fotoPreview" alt="Prévia da foto do local">
  </div>
- <div class="panel baixa-only"><h2>4. Assinatura (alternativa à foto)</h2><div class="sub">Opcional quando a foto do comprovante estiver anexada.</div>
-  <div class="sig-summary">
-    <button type="button" class="btn darkbtn full" onclick="abrirAssinatura()">✍️ Coletar assinatura</button>
-    <img id="sigPreview" class="sig-preview" alt="Prévia da assinatura">
-    <div id="sigStatus" class="status">Assinatura opcional se houver foto do comprovante.</div>
-  </div>
+ <div class="panel baixa-only"><h2>4. Foto do comprovante *</h2><div class="sub">Fotografe ou anexe uma imagem legível do comprovante ou canhoto recebido.</div><div class="driver-only photo-example"><small>A foto do comprovante deve mostrar o documento de recebimento. Não substitui a foto do local da entrega.</small></div>
+<input id="fotoComprovante" class="camera-input" type="file" accept="image/*" capture="environment">
+<label for="fotoComprovante" class="camera-btn"><span class="icon">📄</span><span>Fotografar ou escolher comprovante</span></label>
+<img id="fotoComprovantePreview" alt="Prévia da foto do comprovante">
  </div>
- <div class="panel"><h2 id="finalizacaoTitulo">5. Finalização</h2><label style="font-weight:normal"><input id="aceite" type="checkbox" style="width:auto"> Confirmo o recebimento da mercadoria conforme informações e ressalvas acima.</label><button id="salvarBtn" class="btn orange full" onclick="salvarEntrega()">Finalizar e salvar entrega</button><div id="saveStatus" class="status">Aguardando preenchimento.</div></div>
+ <div class="panel"><h2 id="finalizacaoTitulo">4. Confirmação</h2><label style="font-weight:normal"><input id="aceite" type="checkbox" style="width:auto"> Confirmo o recebimento da mercadoria conforme informações e ressalvas acima.</label><button id="salvarBtn" class="btn orange full" onclick="salvarEntrega()">Finalizar e salvar entrega</button><div id="saveStatus" class="status">Aguardando preenchimento.</div></div>
 <div id="driverControls" class="driver-only"><button class="btn orange full" onclick="driverNext()">Continuar</button><button class="btn ghost full" onclick="driverStep(Math.max(0,driverStage-1))">Voltar etapa</button><button id="gdTripFailureProof" type="button" class="btn ghost full hidden" onclick="window.GlobalDriverManifestos?.onDeliveryAttemptFailed(entregaEmBaixa?.id)?.catch(e=>alert('Não foi possível registrar a tentativa: '+e.message))">Registrar tentativa sem entrega desta NF</button></div></section>
 
 <section id="rotaIntegrada" class="page hidden gd-navigation-page">
@@ -256,27 +234,14 @@ body.nav-screen{overflow:hidden!important}
 </section>
 
 
-<div id="sigModal" class="sig-modal hidden" role="dialog" aria-modal="true" aria-labelledby="sigTitulo">
- <div class="sig-dialog">
-  <h2 id="sigTitulo">Assinatura do recebedor</h2>
-  <div class="sig-help">Assine no quadro abaixo usando o dedo. A página ficará bloqueada para rolagem enquanto estiver assinando.</div>
-  <div class="sig-pad-wrap"><canvas id="sig"></canvas></div>
-  <div class="sig-actions">
-   <button type="button" class="btn danger" onclick="limpar()">Limpar</button>
-   <button type="button" class="btn ghost" onclick="cancelarAssinatura()">Cancelar</button>
-   <button type="button" class="btn orange confirmar" onclick="confirmarAssinatura()">Confirmar assinatura</button>
-  </div>
- </div>
-</div>
-
-
 <div id="proofModal" class="proof-modal hidden" role="dialog" aria-modal="true">
  <div class="proof-dialog">
   <div class="proof-head"><h2>Comprovante da entrega</h2><button type="button" class="proof-close" onclick="fecharComprovante()">Fechar</button></div>
   <div id="proofInfo" class="proof-info"></div>
   <div class="proof-grid">
-   <div class="proof-card"><h3>Foto da entrega</h3><div id="proofFotoBox" class="proof-empty">Carregando...</div></div>
-   <div class="proof-card"><h3>Assinatura do recebedor</h3><div id="proofAssBox" class="proof-empty">Carregando...</div></div>
+   <div class="proof-card"><h3>Foto do local</h3><div id="proofFotoBox" class="proof-empty">Carregando...</div><a id="downloadFotoLocal" class="btn ghost hidden" href="#" download>Baixar foto do local</a></div>
+   <div class="proof-card"><h3>Foto do comprovante</h3><div id="proofComprovanteBox" class="proof-empty">Carregando...</div><a id="downloadFotoComprovante" class="btn orange hidden" href="#" download>Baixar comprovante</a></div>
+   <div class="proof-card"><h3>Assinatura histórica</h3><div id="proofAssBox" class="proof-empty">Carregando...</div><a id="downloadAssinaturaHistorica" class="btn ghost hidden" href="#" download>Baixar assinatura histórica</a></div>
   </div>
  </div>
 </div>
@@ -284,7 +249,8 @@ body.nav-screen{overflow:hidden!important}
 <script>
 const SB_URL='https://gdlgceoliupjinkgunxe.supabase.co', SB_KEY='sb_publishable_CG8-Cflr7Wk0QyMJJyKwdw_GmYQ3FFn';
 const sb=supabase.createClient(SB_URL,SB_KEY);
-let perfil=null, coords=null, assinou=false, entregasCache=[], entregaEmBaixa=null, motoristasCache=[];
+const fotoComprovante=document.getElementById("fotoComprovante");
+let perfil=null, coords=null, entregasCache=[], entregaEmBaixa=null, motoristasCache=[];
 
 async function entrar(){
  let e=loginEmail.value.trim(),p=loginSenha.value;
@@ -323,118 +289,16 @@ async function verificarGoogle(test){
  el.textContent=!data.configured?'Credencial não cadastrada no Supabase.':!test?'Credencial cadastrada no Supabase (autorização ainda não testada).':data.ok?'Conexão Google Geocoding autorizada.':'Credencial cadastrada, mas Google recusou a consulta: '+[data.status,data.detail].filter(Boolean).join(' — ');
  }catch(e){el.textContent='Falha na verificação: '+e.message;}
 }
-document.getElementById('foto').addEventListener('change',e=>{
- const f=e.target.files[0],img=document.getElementById('fotoPreview');
- if(!f){img.style.display='none';return}
- img.src=URL.createObjectURL(f);img.style.display='block';
-});
+function prepararPreviaFoto(input,preview){
+ input.addEventListener('change',e=>{
+  const f=e.target.files[0];
+  if(!f){preview.style.display='none';preview.removeAttribute('src');return}
+  preview.src=URL.createObjectURL(f);preview.style.display='block';
+ });
+}
+prepararPreviaFoto(document.getElementById('foto'),document.getElementById('fotoPreview'));
+prepararPreviaFoto(fotoComprovante,document.getElementById('fotoComprovantePreview'));
 function gps(){gpsStatus.textContent='Capturando...';navigator.geolocation.getCurrentPosition(p=>{coords={lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy};gpsStatus.textContent='Localização capturada automaticamente.'},e=>gpsStatus.textContent=e.code===1?'Localização não autorizada. Permita o GPS nas configurações do navegador e tente novamente.':'Não foi possível capturar a localização. Tente novamente.',{enableHighAccuracy:true,timeout:12000})}
-const c=document.getElementById('sig'),cx=c.getContext('2d');
-const sigModal=document.getElementById('sigModal'),sigPreview=document.getElementById('sigPreview'),sigStatus=document.getElementById('sigStatus');
-let drawing=false, activePointer=null, sigConfirmedData='', sigBeforeOpen='', strokePoints=0;
-
-function configurarCaneta(){
-  cx.lineWidth=2.8;cx.lineCap='round';cx.lineJoin='round';cx.strokeStyle='#111827';
-}
-function size(preserve=true){
-  const r=c.getBoundingClientRect();
-  if(!r.width||!r.height)return;
-  const oldData=preserve && c.width && c.height ? c.toDataURL('image/png') : '';
-  const d=Math.max(window.devicePixelRatio||1,1);
-  c.width=Math.max(1,Math.round(r.width*d));
-  c.height=Math.max(1,Math.round(r.height*d));
-  c.style.width=r.width+'px';c.style.height=r.height+'px';
-  cx.setTransform(d,0,0,d,0,0);configurarCaneta();
-  if(oldData && oldData.length>100){
-    const im=new Image();
-    im.onload=()=>{cx.save();cx.setTransform(d,0,0,d,0,0);cx.drawImage(im,0,0,r.width,r.height);cx.restore();configurarCaneta()};
-    im.src=oldData;
-  }
-}
-function xy(clientX,clientY){
-  const r=c.getBoundingClientRect();
-  return {x:clientX-r.left,y:clientY-r.top};
-}
-function startDraw(clientX,clientY){
-  drawing=true;strokePoints++;
-  const p=xy(clientX,clientY);
-  cx.beginPath();cx.moveTo(p.x,p.y);cx.lineTo(p.x+.15,p.y+.15);cx.stroke();
-}
-function moveDraw(clientX,clientY){
-  if(!drawing)return;
-  strokePoints++;
-  const p=xy(clientX,clientY);cx.lineTo(p.x,p.y);cx.stroke();
-}
-function endDraw(){if(!drawing)return;drawing=false;try{cx.closePath()}catch(_){}}
-function limpar(){
-  drawing=false;activePointer=null;strokePoints=0;assinou=false;
-  cx.save();cx.setTransform(1,0,0,1,0,0);cx.clearRect(0,0,c.width,c.height);cx.restore();
-  configurarCaneta();
-}
-function carregarNoCanvas(dataUrl){
-  limpar();
-  if(!dataUrl)return;
-  const im=new Image();
-  im.onload=()=>{
-    const r=c.getBoundingClientRect(),d=Math.max(window.devicePixelRatio||1,1);
-    cx.save();cx.setTransform(d,0,0,d,0,0);cx.drawImage(im,0,0,r.width,r.height);cx.restore();configurarCaneta();
-    strokePoints=10;
-  };
-  im.src=dataUrl;
-}
-function abrirAssinatura(){
-  sigBeforeOpen=sigConfirmedData;
-  sigModal.classList.remove('hidden');document.body.classList.add('sig-open');
-  requestAnimationFrame(()=>requestAnimationFrame(()=>{
-    size(false);
-    if(sigConfirmedData)carregarNoCanvas(sigConfirmedData);
-  }));
-}
-function cancelarAssinatura(){
-  sigModal.classList.add('hidden');document.body.classList.remove('sig-open');
-  sigConfirmedData=sigBeforeOpen;
-  assinou=!!sigConfirmedData;
-}
-function confirmarAssinatura(){
-  if(strokePoints<2){alert('Faça a assinatura no quadro antes de confirmar.');return}
-  sigConfirmedData=c.toDataURL('image/png');
-  assinou=true;
-  sigPreview.src=sigConfirmedData;sigPreview.style.display='block';
-  sigStatus.textContent='Assinatura coletada e pronta para salvar.';
-  sigModal.classList.add('hidden');document.body.classList.remove('sig-open');
-}
-function finalizarPointer(e){
-  if(activePointer!==null && e.pointerId!==undefined && e.pointerId!==activePointer)return;
-  endDraw();
-  if(e.pointerId!==undefined){try{c.releasePointerCapture(e.pointerId)}catch(_){}}
-  activePointer=null;
-}
-if(window.PointerEvent){
-  c.addEventListener('pointerdown',e=>{
-    if(e.pointerType==='mouse' && e.button!==0)return;
-    e.preventDefault();activePointer=e.pointerId;
-    try{c.setPointerCapture(e.pointerId)}catch(_){}
-    startDraw(e.clientX,e.clientY);
-  },{passive:false});
-  c.addEventListener('pointermove',e=>{
-    if(!drawing||e.pointerId!==activePointer)return;
-    e.preventDefault();moveDraw(e.clientX,e.clientY);
-  },{passive:false});
-  c.addEventListener('pointerup',e=>{e.preventDefault();finalizarPointer(e)},{passive:false});
-  c.addEventListener('pointercancel',finalizarPointer,{passive:false});
-  c.addEventListener('lostpointercapture',()=>{endDraw();activePointer=null});
-}else{
-  c.addEventListener('touchstart',e=>{e.preventDefault();const t=e.changedTouches[0];startDraw(t.clientX,t.clientY)},{passive:false});
-  c.addEventListener('touchmove',e=>{e.preventDefault();const t=e.changedTouches[0];moveDraw(t.clientX,t.clientY)},{passive:false});
-  c.addEventListener('touchend',e=>{e.preventDefault();endDraw()},{passive:false});
-  c.addEventListener('touchcancel',endDraw,{passive:false});
-  c.addEventListener('mousedown',e=>{if(e.button!==0)return;e.preventDefault();startDraw(e.clientX,e.clientY)});
-  window.addEventListener('mousemove',e=>{if(drawing)moveDraw(e.clientX,e.clientY)});
-  window.addEventListener('mouseup',endDraw);
-}
-window.addEventListener('orientationchange',()=>{if(!sigModal.classList.contains('hidden'))setTimeout(()=>size(true),250)});
-window.addEventListener('resize',()=>{if(!sigModal.classList.contains('hidden'))clearTimeout(window.__sigResize)|| (window.__sigResize=setTimeout(()=>{window.__sigResize=null;size(true)},180))});
-
 let now=new Date();data.value=now.toISOString().slice(0,10);hora.value=now.toTimeString().slice(0,5);
 
 pdf.onchange=async()=>{
@@ -527,7 +391,6 @@ function preencherDanfe(raw){
     if(n)set(nf,n.padStart(6,'0'));
   }
 }
-function blob(data){let a=data.split(','),b=atob(a[1]),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return new Blob([u],{type:'image/png'})}
 function clean(x){return String(x).replace(/[^a-zA-Z0-9._-]/g,'_')}
 async function up(path,file){let {error}=await sb.storage.from('global-entregas').upload(path,file);if(error)throw error;return path}
 
@@ -547,7 +410,7 @@ async function iniciarBaixa(id){
  entregaEmBaixa=x;show('nova');
  document.getElementById('programacaoMotorista').classList.add('hidden');
  document.querySelectorAll('.baixa-only').forEach(el=>el.classList.remove('hidden'));
- document.getElementById('finalizacaoTitulo').textContent='5. Finalização';
+ document.getElementById('finalizacaoTitulo').textContent='4. Confirmação';
  document.getElementById('salvarBtn').textContent='Finalizar e salvar entrega';
  document.getElementById('gdTripFailureProof')?.classList.toggle('hidden',!window.GlobalDriverManifestos?.isCurrentManifestDelivery?.(id));
  document.getElementById('aceite').closest('label').classList.remove('hidden');
@@ -556,7 +419,7 @@ async function iniciarBaixa(id){
  [nf,serie,chave,dest,cidade,uf,enderecoEntrega].forEach(el=>el.readOnly=true);
  pdf.required=false;pdf.closest('.upload').classList.add('hidden');
  pdf.closest('.panel').querySelector('label').classList.add('hidden');
- saveStatus.textContent=''; [recNome,recDoc,recFunc,obs,foto].forEach(e=>e.value=''); aceite.checked=false; coords=null; limpar(); document.getElementById('fotoPreview').removeAttribute('src'); driverStep(0); gps();
+ saveStatus.textContent=''; [recNome,recDoc,recFunc,obs,foto,fotoComprovante].forEach(e=>e.value=''); aceite.checked=false; coords=null; document.getElementById('fotoPreview').removeAttribute('src'); document.getElementById('fotoComprovantePreview').removeAttribute('src'); driverStep(0); gps();
 }
 async function salvarEntrega(){
  const admin=perfil?.perfil==='admin';
@@ -576,14 +439,15 @@ async function salvarEntrega(){
   }
   if(!entregaEmBaixa)throw Error('Selecione uma entrega pendente em Minhas Entregas.');
   if(!recNome.value.trim())throw Error('Informe o nome do recebedor.');
-  if(!foto.files[0]&&!assinou){driverStep(1);throw Error('Anexe uma foto do comprovante ou colete a assinatura.');}
+  if(!foto.files[0]){driverStep(1);throw Error('Tire uma foto do local da entrega.');}if(!fotoComprovante.files[0]){driverStep(2);throw Error('Anexe uma foto do comprovante da entrega.');}
   if(!aceite.checked)throw Error('Confirme o recebimento da mercadoria.');
   salvarBtn.disabled=true;saveStatus.textContent='Salvando comprovante...';
   const id=entregaEmBaixa.id,base=`${perfil.user_id}/${id}`;
-  const sigPath=assinou?await up(`${base}/assinatura.png`,blob(sigConfirmedData)):(entregaEmBaixa.assinatura_path||null);
   let fotoPath=entregaEmBaixa.foto_path||null;
-  if(foto.files[0])fotoPath=await up(`${base}/foto_${clean(foto.files[0].name)}`,foto.files[0]);
-  const payload={recebedor_nome:recNome.value.trim(),recebedor_documento:null,recebedor_funcao:recFunc.value||null,observacoes:obs.value||null,latitude:coords?.lat??null,longitude:coords?.lng??null,precisao_gps:coords?.acc??null,assinatura_path:sigPath,foto_path:fotoPath,confirmado:true,entregue_em:new Date().toISOString(),status:'entregue'};
+  if(foto.files[0])fotoPath=await up(`${base}/foto_local_${clean(foto.files[0].name)}`,foto.files[0]);
+  let fotoComprovantePath=entregaEmBaixa.foto_comprovante_path||null;
+  if(fotoComprovante.files[0])fotoComprovantePath=await up(`${base}/foto_comprovante_${clean(fotoComprovante.files[0].name)}`,fotoComprovante.files[0]);
+  const payload={recebedor_nome:recNome.value.trim(),recebedor_documento:null,recebedor_funcao:recFunc.value||null,observacoes:obs.value||null,latitude:coords?.lat??null,longitude:coords?.lng??null,precisao_gps:coords?.acc??null,foto_path:fotoPath,foto_comprovante_path:fotoComprovantePath,confirmado:true,entregue_em:new Date().toISOString(),status:'entregue'};
   const {data,error}=await sb.from('global_entregas').update(payload).eq('id',id).eq('motorista_id',perfil.user_id).neq('status','entregue').select('id').single();
   if(error)throw error;if(!data)throw Error('Entrega não encontrada ou sem permissão.');
   entregaEmBaixa=null;saveStatus.textContent='Entrega concluída com sucesso.'; alert('Entrega realizada com sucesso! A próxima NF ou parada será preparada automaticamente.');
@@ -609,11 +473,11 @@ async function carregarEntregas(){
   recentes.innerHTML=entregasCache.slice(0,8).map(row).join('');
  }
 }
-function proofButton(x){return x.status==='entregue'||x.confirmado? `<button type="button" class="comprov-btn" onclick="abrirComprovante('${esc(x.id)}')">Ver foto / assinatura</button>${perfil?.perfil==='admin'?` <button type="button" class="comprov-btn" style="background:#991b1b;color:white;margin-top:5px" onclick="limparBaixa('${esc(x.id)}')">Limpar baixa</button>`:''}`:'Aguardando baixa'}
+function proofButton(x){if(!(x.status==='entregue'||x.confirmado))return 'Aguardando baixa';return `<button type="button" class="comprov-btn" onclick="abrirComprovante('${esc(x.id)}')">Ver evidências</button>${perfil?.perfil==='admin'&&x.foto_comprovante_path?` <button type="button" class="comprov-btn" style="background:#f58220;color:white;margin-top:5px" onclick="baixarComprovante('${esc(x.id)}')">Baixar comprovante</button>`:''}${perfil?.perfil==='admin'?` <button type="button" class="comprov-btn" style="background:#991b1b;color:white;margin-top:5px" onclick="limparBaixa('${esc(x.id)}')">Limpar baixa</button>`:''}`}
 async function limparBaixa(id){
  if(perfil?.perfil!=='admin')return;
  const x=entregasCache.find(e=>String(e.id)===String(id));if(!x)return;
- const ok=prompt('ATENÇÃO: esta ação apagará definitivamente a foto, assinatura, recebedor, data/hora e GPS da NF '+x.numero_nf+'. A nota e o motorista serão mantidos.\n\nDigite LIMPAR para confirmar:');
+ const ok=prompt('ATENÇÃO: esta ação apagará definitivamente a foto do local, o comprovante, eventual assinatura histórica, recebedor, data/hora e GPS da NF '+x.numero_nf+'. A nota e o motorista serão mantidos.\n\nDigite LIMPAR para confirmar:');
  if(ok!=='LIMPAR')return;
  try{
   const {data,error}=await sb.functions.invoke('global-limpar-baixa',{body:{entrega_id:id,confirmacao:'LIMPAR'}});
@@ -715,8 +579,8 @@ function statusAcao(x){
 function row(x){return `<tr><td>${esc(x.numero_nf)}</td><td>${esc(nomeDestinatario(x.destinatario))}</td><td>${esc(x.motorista_nome||'')}</td><td>${esc(String(x.entregue_em||x.created_at||'').slice(0,10))}</td><td>${statusAcao(x)}</td><td>${proofButton(x)}</td></tr>`}
 let driverStage=0;
 function renderDriverHome(){const a=entregasCache.filter(x=>x.motorista_id===perfil.user_id&&statusEntrega(x)!=='entregue').sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at)));const el=document.getElementById('driverHome');el.innerHTML='<h1>Minhas entregas</h1><p>'+a.length+' entrega(s) aguardando você</p>'+ (a.length?a.map((x,i)=>'<div class="panel"><small>'+(i===0?'PRÓXIMA ENTREGA':'ENTREGA '+(i+1))+'</small><h2>'+esc(nomeDestinatario(x.destinatario))+'</h2><p>NF '+esc(x.numero_nf)+' · '+esc([x.cidade,x.uf].filter(Boolean).join(' - '))+'</p><p>'+esc(x.endereco_entrega||'Endereço não cadastrado')+'</p><button class="btn orange" onclick="abrirRotaEntrega(\''+esc(x.id)+'\')">Iniciar viagem</button></div>').join(''):'<div class="panel">Tudo certo! Nenhuma entrega pendente.</div>');}
-function driverStep(n){driverStage=n;const panels=[...document.querySelectorAll('#nova > .panel')];panels.forEach((p,i)=>p.classList.toggle('driver-current',i===n+1));const titles=['Quem recebeu a mercadoria?','Foto do comprovante (opcional)','Assinatura (opcional se houver foto)','Confirme a entrega'];const hints=['Informe o nome do recebedor.','Envie uma imagem legível do comprovante/canhoto. Se preferir, pode assinar na próxima etapa.','Confira: '+(foto.files[0]?'a foto foi anexada e a assinatura é opcional.':'você pode assinar aqui ou voltar e anexar a foto do comprovante.'),'Confira e finalize.'];document.getElementById('driverProgress').textContent='Etapa '+(n+1)+' de 4';document.getElementById('driverProgressBar').style.setProperty('--progress',((n+1)*25)+'%');if(n===1){const now=new Date();data.value=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');hora.value=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');gps();}document.getElementById('driverTitle').textContent=titles[n];document.getElementById('driverHint').textContent=hints[n];document.querySelector('#driverControls button:first-child').classList.toggle('hidden',n===3);document.querySelector('#driverControls button:nth-child(2)').classList.toggle('hidden',n===0);window.scrollTo(0,0);}
-function driverNext(){if(driverStage===0&&!recNome.value.trim()){alert('Informe o nome de quem recebeu.');recNome.focus();return}if(driverStage===2&&!foto.files[0]&&!assinou){alert('Anexe uma foto do comprovante ou colete a assinatura.');return}if(driverStage<3)driverStep(driverStage+1);}
+function driverStep(n){driverStage=n;const panels=[...document.querySelectorAll('#nova > .panel')];panels.forEach((p,i)=>p.classList.toggle('driver-current',i===n+1));const titles=['Quem recebeu a mercadoria?','Foto do local da entrega','Foto do comprovante','Confirme a entrega'];const hints=['Informe o nome do recebedor.','Tire uma foto nítida do local da entrega.','Anexe a foto legível do comprovante de recebimento.','Confira os dados e finalize.'];document.getElementById('driverProgress').textContent='Etapa '+(n+1)+' de 4';document.getElementById('driverProgressBar').style.setProperty('--progress',((n+1)*25)+'%');if(n===1){const now=new Date();data.value=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');hora.value=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');gps();}document.getElementById('driverTitle').textContent=titles[n];document.getElementById('driverHint').textContent=hints[n];document.querySelector('#driverControls button:first-child').classList.toggle('hidden',n===3);document.querySelector('#driverControls button:nth-child(2)').classList.toggle('hidden',n===0);window.scrollTo(0,0);}
+function driverNext(){if(driverStage===0&&!recNome.value.trim()){alert('Informe o nome de quem recebeu.');recNome.focus();return}if(driverStage===1&&!foto.files[0]){alert('Tire uma foto do local da entrega antes de continuar.');return}if(driverStage===2&&!fotoComprovante.files[0]){alert('Anexe a foto do comprovante antes de continuar.');return}if(driverStage<3)driverStep(driverStage+1);}
 function renderEntregas(){
  if(perfil?.perfil==="motorista")renderDriverHome();
  let s=(busca?.value||'').toLowerCase(),a=entregasCache.filter(x=>((x.numero_nf||'')+' '+(x.destinatario||'')).toLowerCase().includes(s));
@@ -728,20 +592,42 @@ async function signedUrl(path){
  if(error){console.error('Erro ao abrir arquivo:',error);return null}
  return data?.signedUrl||null;
 }
+async function signedDownloadUrl(path,filename){
+ if(!path)return null;
+ const {data,error}=await sb.storage.from('global-entregas').createSignedUrl(path,3600,{download:filename});
+ if(error){console.error('Erro ao gerar download:',error);return null}
+ return data?.signedUrl||null;
+}
+function evidenceFilename(label,x,path){const ext=String(path||'').split('/').pop().split('.').pop().split('?')[0].toLowerCase();const safeExt=/^(jpe?g|png|webp|heic)$/i.test(ext)?ext:'jpg';return `${label}_NF_${clean(x.numero_nf||x.id)}.${safeExt}`;}
+async function carregarEvidencia(boxId,downloadId,path,label,alt,x){
+ const box=document.getElementById(boxId),link=document.getElementById(downloadId);
+ box.className='proof-empty';box.textContent=path?'Carregando...':'Não registrada.';link.hidden=true;link.removeAttribute('href');
+ if(!path)return;
+ const filename=evidenceFilename(label,x,path);
+ const [viewUrl,downloadUrl]=await Promise.all([signedUrl(path),perfil?.perfil==='admin'?signedDownloadUrl(path,filename):Promise.resolve(null)]);
+ if(viewUrl)box.innerHTML=`<img class="proof-img" src="${esc(viewUrl)}" alt="${esc(alt)}">`;
+ else box.textContent='Não foi possível abrir a imagem. Verifique o acesso ao Storage.';
+ if(downloadUrl&&perfil?.perfil==='admin'){link.href=downloadUrl;link.download=filename;link.hidden=false;}
+}
+async function baixarComprovante(id){
+ if(perfil?.perfil!=='admin')return;
+ const x=entregasCache.find(e=>String(e.id)===String(id));if(!x?.foto_comprovante_path){alert('Foto do comprovante não registrada.');return}
+ const filename=evidenceFilename('comprovante',x,x.foto_comprovante_path),url=await signedDownloadUrl(x.foto_comprovante_path,filename);
+ if(!url){alert('Não foi possível gerar o download do comprovante.');return}
+ window.location.assign(url);
+}
 async function abrirComprovante(id){
  const x=entregasCache.find(e=>String(e.id)===String(id));if(!x)return;
- const modal=document.getElementById('proofModal'),info=document.getElementById('proofInfo'),fb=document.getElementById('proofFotoBox'),ab=document.getElementById('proofAssBox');
+ const modal=document.getElementById('proofModal'),info=document.getElementById('proofInfo');
  info.innerHTML=`<div><small>NF</small><b>${esc(x.numero_nf||'-')}</b></div><div><small>Motorista</small><b>${esc(x.motorista_nome||'-')}</b></div><div><small>Recebedor</small><b>${esc(x.recebedor_nome||'-')}</b></div><div><small>Destinatário</small><b>${esc(nomeDestinatario(x.destinatario)||'-')}</b></div><div><small>Data/Hora</small><b>${esc(x.entregue_em?new Date(x.entregue_em).toLocaleString('pt-BR'):'-')}</b></div><div><small>Local</small><b>${esc([x.cidade,x.uf].filter(Boolean).join(' / ')||'-')}</b></div>`;
- fb.className='proof-empty';ab.className='proof-empty';fb.textContent=x.foto_path?'Carregando foto...':'Nenhuma foto registrada.';ab.textContent=x.assinatura_path?'Carregando assinatura...':'Nenhuma assinatura registrada.';
- modal.classList.remove('hidden');document.body.classList.add('sig-open');
- const [fu,su]=await Promise.all([signedUrl(x.foto_path),signedUrl(x.assinatura_path)]);
- if(fu)fb.outerHTML=`<img id="proofFotoBox" class="proof-img" src="${esc(fu)}" alt="Foto da entrega">`;
- else if(x.foto_path){fb.textContent='Não foi possível abrir a foto. Verifique a política de leitura do Storage.'}
- const assAtual=document.getElementById('proofAssBox');
- if(su)assAtual.outerHTML=`<img id="proofAssBox" class="proof-img" src="${esc(su)}" alt="Assinatura do recebedor">`;
- else if(x.assinatura_path){assAtual.textContent='Não foi possível abrir a assinatura. Verifique a política de leitura do Storage.'}
+ modal.classList.remove('hidden');document.body.classList.add('proof-open');
+ await Promise.all([
+  carregarEvidencia('proofFotoBox','downloadFotoLocal',x.foto_path,'foto_local','Foto do local',x),
+  carregarEvidencia('proofComprovanteBox','downloadFotoComprovante',x.foto_comprovante_path,'comprovante','Foto do comprovante',x),
+  carregarEvidencia('proofAssBox','downloadAssinaturaHistorica',x.assinatura_path,'assinatura_historica','Assinatura histórica do recebedor',x)
+ ]);
 }
-function fecharComprovante(){document.getElementById('proofModal').classList.add('hidden');document.body.classList.remove('sig-open')}
+function fecharComprovante(){document.getElementById('proofModal').classList.add('hidden');document.body.classList.remove('proof-open')}
 function esc(v=''){return String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
 window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get motoristas(){return motoristasCache},get entregas(){return entregasCache},get navigationActive(){return navAtiva},get session(){return sb.auth.getSession()},get supabaseUrl(){return SB_URL},get supabaseAnonKey(){return SB_KEY},show,carregarEntregas,carregarUsuarios};
 (async()=>{let {data}=await sb.auth.getSession();if(data.session)await iniciar(data.session.user)})();
