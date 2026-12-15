@@ -12,6 +12,7 @@ CREATE POLICY local_manifest_select ON public.global_manifestos FOR SELECT TO au
   USING (motorista_id=auth.uid() OR public.global_manifesto_admin_ativo());
 \ir ../supabase/migrations/202611300002_global_driver_operational_settings.sql
 \ir ../supabase/migrations/20261204015327_global_driver_control_tower_messages.sql
+\ir ../supabase/migrations/20261215114423_global_tracking_user_access.sql
 
 INSERT INTO auth.users(id,email) VALUES
  ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','driver-a@test.invalid'),
@@ -44,3 +45,4 @@ DO $$ DECLARE n integer; BEGIN
 END $$;
 RESET ROLE;
 SELECT 'PASS: migration e isolamento RLS de mensagens por motorista' AS result;
+\ir global-tracking-user-access.integration.sql

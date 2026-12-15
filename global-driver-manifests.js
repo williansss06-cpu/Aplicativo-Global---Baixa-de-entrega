@@ -79,28 +79,41 @@
       <section id="gdMonitor" class="page hidden gd-control-tower"><h1>Torre de controle operacional</h1><div class="sub">Atualização automática sem recarregar. Posição e previsões só aparecem quando há dados válidos; navegadores móveis podem suspender atualizações em segundo plano.</div><div id="gdMonitorStats" class="gd-stat"></div><p class="gd-muted">OTD realizado compara a baixa registrada com o prazo/agendamento cadastrado; não mede pontualidade de chegada. A previsão considera somente ETAs de rota validada. GPS recente é definido pelo limite configurável.</p><div class="gd-monitor-filters"><input id="gdFilterSearch" type="search" placeholder="Motorista ou manifesto"><select id="gdFilterDriver"><option value="">Todos os motoristas</option></select><input id="gdFilterDateFrom" type="date" aria-label="Período inicial"><input id="gdFilterDateTo" type="date" aria-label="Período final"><select id="gdFilterStatus"><option value="">Todas as situações</option><option value="planned">Programado</option><option value="released">Liberado</option><option value="in_progress">Em viagem</option></select><select id="gdFilterRisk"><option value="">Todos os riscos</option><option value="red">Atraso</option><option value="yellow">Risco</option><option value="gray">Sem previsão/GPS</option><option value="green">Dentro do prazo</option></select><button id="gdMonitorRefresh" class="btn ghost">Atualizar agora</button></div><div class="gd-monitor-grid"><aside id="gdMonitorList" class="gd-monitor-list" aria-label="Motoristas e manifestos"></aside><div class="gd-monitor-main"><div id="gdMonitorMap" class="gd-map"></div><div id="gdMonitorDetail" class="gd-monitor-detail"><div class="gd-empty">Selecione um motorista ou manifesto para ver rota e eventos registrados.</div></div></div></div><p class="gd-muted">GPS atualiza quando há comunicação do dispositivo; não há trilha histórica, velocidade ou rumo persistidos nesta versão. O navegador pode interromper atividade com a tela bloqueada.</p></section>`);
   };
   const addNavigation = () => {
+    addPage();
+    const isAdmin = legacy.perfil?.perfil === 'admin';
+    const canTower = legacy.hasScreenAccess?.('gdMonitor') === true;
+    const canRouteMonitor = legacy.hasScreenAccess?.('monitoramento') === true;
     const aside = document.querySelector('#app aside');
-    if (aside && !document.getElementById('gdNavManifests')) {
-      const button = document.createElement('button'); button.id='gdNavManifests'; button.className='navbtn adm'; button.textContent='▣ Manifestos'; button.addEventListener('click', () => openPage('manifestos', button));
-      const monitor = document.querySelector('#app aside .navbtn[onclick*="monitoramento"]');
+    const monitor = document.querySelector('#app aside .navbtn[data-screen="monitoramento"]');
+    if (aside && isAdmin && !document.getElementById('gdNavManifests')) {
+      const button = document.createElement('button'); button.id='gdNavManifests'; button.dataset.screen='manifestos'; button.className='navbtn adm'; button.textContent='▣ Manifestos'; button.addEventListener('click', () => openPage('manifestos', button));
       aside.insertBefore(button, monitor || null);
-      if (!document.getElementById('gdNavMonitor')) {
-        const mb = document.createElement('button'); mb.id='gdNavMonitor'; mb.className='navbtn adm'; mb.textContent='◉ Monitoramento de manifestos'; mb.addEventListener('click', () => openPage('gdMonitor', mb));
-        aside.insertBefore(mb, monitor || null);
-      }
+    }
+    if (aside && (isAdmin || canTower) && !document.getElementById('gdNavMonitor')) {
+      const button = document.createElement('button'); button.id='gdNavMonitor'; button.dataset.screen='gdMonitor'; button.className='navbtn adm'; button.textContent='◉ Torre de Controle'; button.addEventListener('click', () => openPage('gdMonitor', button));
+      aside.insertBefore(button, monitor || null);
     }
     const mobile = document.querySelector('#app .mobile-nav');
-    if (mobile && !document.getElementById('gdMobileManifests')) {
+    if (mobile && isAdmin && !document.getElementById('gdMobileManifests')) {
       mobile.classList.add('gd-admin-nav');
-      const button = document.createElement('button'); button.id='gdMobileManifests'; button.className='adm'; button.innerHTML='<b>▣</b>Manifestos'; button.addEventListener('click', () => openPage('manifestos', button)); mobile.append(button);
+      const button = document.createElement('button'); button.id='gdMobileManifests'; button.dataset.screen='manifestos'; button.className='adm'; button.innerHTML='<b>▣</b>Manifestos'; button.addEventListener('click', () => openPage('manifestos', button)); mobile.append(button);
+    }
+    if (mobile && (isAdmin || canTower) && !document.getElementById('gdMobileMonitor')) {
+      const button = document.createElement('button'); button.id='gdMobileMonitor'; button.dataset.screen='gdMonitor'; button.className='adm'; button.innerHTML='<b>◉</b>Torre'; button.addEventListener('click', () => openPage('gdMonitor', button)); mobile.append(button);
+    }
+    if (mobile && (isAdmin || canRouteMonitor) && !document.getElementById('gdMobileRouteMonitor')) {
+      const button = document.createElement('button'); button.id='gdMobileRouteMonitor'; button.dataset.screen='monitoramento'; button.className='adm'; button.innerHTML='<b>📍</b>Rotas'; button.addEventListener('click', () => legacy.show('monitoramento', button)); mobile.append(button);
     }
   };
   const openPage = (id, button) => {
-    legacy.show(id, button);
+    if (!legacy.show(id, button)) return;
     document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'||id==='gdMonitor');
-      if (id === 'manifestos') { loadOperationalSettings().then(loadAdminData).catch(showError); }
-      if (id === 'config' && legacy.perfil?.perfil === 'admin') loadOperationalSettings().catch(showError);
-    if (id === 'gdMonitor') { if(!state.settingsLoaded)loadOperationalSettings().catch(()=>{}); loadMonitoring().catch(showError); }
+    if (id === 'manifestos' && legacy.perfil?.perfil === 'admin') loadOperationalSettings().then(loadAdminData).catch(showError);
+    if (id === 'config' && legacy.perfil?.perfil === 'admin') loadOperationalSettings().catch(showError);
+    if (id === 'gdMonitor' && legacy.hasScreenAccess?.('gdMonitor')) {
+      if (legacy.perfil?.perfil === 'admin' && !state.settingsLoaded) loadOperationalSettings().catch(()=>{});
+      loadMonitoring().catch(showError);
+    }
   };
   const showMessage = (text, type = '') => {
     const target = document.getElementById('gdPageMessage');
@@ -623,7 +636,7 @@
     if(!state.settingsLoaded) throw new Error('Confirme as configurações operacionais antes de importar.');
     const files=document.createElement('input'); files.type='file';files.accept='application/pdf,.pdf';files.onchange=async()=>{try{await parsePdf(files.files?.[0]);}catch(e){showError(e);}};files.click();
   };
-  const openPageHandler = (id) => { document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'||id==='gdMonitor'); if(id==='manifestos'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().then(loadAdminData).catch(showError); if(id==='config'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().catch(showError); if(id==='gdMonitor'&&legacy.perfil?.perfil==='admin'){ensureMessageRealtime();loadOperationalSettings().catch(()=>{});loadMonitoring().then(()=>recoverPendingMessages(true)).catch(showError);} };
+  const openPageHandler = (id) => { document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'||id==='gdMonitor'); if(id==='manifestos'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().then(loadAdminData).catch(showError); if(id==='config'&&legacy.perfil?.perfil==='admin')loadOperationalSettings().catch(showError); if(id==='gdMonitor'&&legacy.hasScreenAccess?.('gdMonitor')){if(legacy.perfil?.perfil==='admin'){ensureMessageRealtime();loadOperationalSettings().catch(()=>{});}loadMonitoring().then(()=>{if(legacy.perfil?.perfil==='admin')recoverPendingMessages(true);}).catch(showError);} };
 
   // Driver manifesto navigation: one persistent trip per manifesto; legacy deliveries remain for avulsos only.
   const manifestStatusLabel=(value)=>({released:'Disponível',in_progress:'Em andamento',completed:'Concluído',planned:'Planejado',draft:'Rascunho',cancelled:'Cancelado'}[value]||'Disponível');
@@ -1251,34 +1264,55 @@
     const target=document.getElementById('gdMonitorDetail');if(!target)return;const d=state.monitorData.find(x=>String(x.manifest.id)===String(state.monitorSelected));if(!d){target.innerHTML='<div class="gd-empty">Nenhum manifesto em aberto para monitoramento.</div>';return;}
     const t=monitorTarget(d),timeline=buildMonitorTimeline(d);const notes=d.manifest.observacoes_originais||'Sem observações registradas.';const completed=d.invoices.filter(i=>i.delivery_status==='entregue');
     const signal=gpsSignalInfo(t.gps),known=!!t.gps,stamp=t.gps?.atualizado_em||'',point=t.gps&&monitorGeoPoint(t.gps.latitude,t.gps.longitude);
-    target.innerHTML=`<div class="gd-monitor-detail-head"><h2>${esc(d.manifest.motorista_nome||'Motorista')} · Manifesto ${esc(d.manifest.numero_manifesto)}</h2><span class="gd-risk ${t.risk}">${esc(monitorRiskLabel(t.risk))}</span></div><div class="gd-monitor-facts"><div class="gd-monitor-gps-fact"><b>Sinal GPS</b><span class="gd-gps-status ${signal.color}" data-gd-gps-status data-gd-gps-known="${known}" data-gd-gps-at="${esc(stamp)}"><b data-gd-gps-label>${esc(signal.label)}</b></span><div class="gd-location-last"><b>Última localização recebida:</b><br>${esc(known?monitorTimestampLabel(stamp):'Nenhuma posição válida registrada')}</div><div><b>Tempo sem comunicação:</b> <span data-gd-gps-age>${esc(signal.elapsed)}</span></div><div><b>Última posição válida:</b> ${point?`${esc(point[0])}, ${esc(point[1])}`:'não registrada'}</div></div><div>Próxima parada: ${esc(t.stop?.destinatario||'—')}</div><div>Previsão: ${t.eta!==null?esc(fmt(new Date(t.eta).toISOString())):'indisponível (sem rota validada/ETA)'}</div><div>Velocidade, rumo, tempo parado e percurso histórico: não persistidos.</div><div>Distância restante: indisponível (o sistema só persiste a distância total da rota)</div><div>Agendamento/prazo: ${t.stop?esc(fmt(t.stop.janela_fim||t.stop.prazo_ate)):'—'}</div></div>${t.provisional?'<div class="gd-alert">Rota pendente de validação. Não há ETA exibida.</div>':''}<div class="gd-toolbar"><button class="btn orange" data-gd-monitor-message="${esc(d.manifest.id)}">Mensagens (${esc(d.manifest.numero_manifesto)}) <span class="gd-unread-badge" data-gd-unread-count hidden>0</span></button></div><h3>Observações operacionais</h3><div class="gd-observations">${highlightOperationalNotes(notes)}</div><h3>Timeline (somente eventos registrados)</h3><ol class="gd-monitor-timeline">${timeline.map(([at,label])=>`<li><time>${esc(fmt(at))}</time> ${esc(label)}</li>`).join('')||'<li>Sem eventos registrados.</li>'}</ol><h3>Entregas</h3><p>${completed.length} entregues · ${d.invoices.length-completed.length} pendentes.</p>`;
+    target.innerHTML=`<div class="gd-monitor-detail-head"><h2>${esc(d.manifest.motorista_nome||'Motorista')} · Manifesto ${esc(d.manifest.numero_manifesto)}</h2><span class="gd-risk ${t.risk}">${esc(monitorRiskLabel(t.risk))}</span></div><div class="gd-monitor-facts"><div class="gd-monitor-gps-fact"><b>Sinal GPS</b><span class="gd-gps-status ${signal.color}" data-gd-gps-status data-gd-gps-known="${known}" data-gd-gps-at="${esc(stamp)}"><b data-gd-gps-label>${esc(signal.label)}</b></span><div class="gd-location-last"><b>Última localização recebida:</b><br>${esc(known?monitorTimestampLabel(stamp):'Nenhuma posição válida registrada')}</div><div><b>Tempo sem comunicação:</b> <span data-gd-gps-age>${esc(signal.elapsed)}</span></div><div><b>Última posição válida:</b> ${point?`${esc(point[0])}, ${esc(point[1])}`:'não registrada'}</div></div><div>Próxima parada: ${esc(t.stop?.destinatario||'—')}</div><div>Previsão: ${t.eta!==null?esc(fmt(new Date(t.eta).toISOString())):'indisponível (sem rota validada/ETA)'}</div><div>Velocidade, rumo, tempo parado e percurso histórico: não persistidos.</div><div>Distância restante: indisponível (o sistema só persiste a distância total da rota)</div><div>Agendamento/prazo: ${t.stop?esc(fmt(t.stop.janela_fim||t.stop.prazo_ate)):'—'}</div></div>${t.provisional?'<div class="gd-alert">Rota pendente de validação. Não há ETA exibida.</div>':''}${legacy.perfil?.perfil==='admin'?`<div class="gd-toolbar"><button class="btn orange" data-gd-monitor-message="${esc(d.manifest.id)}">Mensagens (${esc(d.manifest.numero_manifesto)}) <span class="gd-unread-badge" data-gd-unread-count hidden>0</span></button></div>`:'<div class="gd-alert">Consulta somente leitura. Mensagens e ações administrativas não estão liberadas.</div>'}<h3>Observações operacionais</h3><div class="gd-observations">${highlightOperationalNotes(notes)}</div><h3>Timeline (somente eventos registrados)</h3><ol class="gd-monitor-timeline">${timeline.map(([at,label])=>`<li><time>${esc(fmt(at))}</time> ${esc(label)}</li>`).join('')||'<li>Sem eventos registrados.</li>'}</ol><h3>Entregas</h3><p>${completed.length} entregues · ${d.invoices.length-completed.length} pendentes.</p>`;
     target.querySelector('[data-gd-monitor-message]')?.addEventListener('click',()=>manageConversation(d.manifest.id).catch(showError));
     updateMessageBadges();refreshMonitorLiveCounters();
   };
   const loadMonitoring=async()=>{
-    if(legacy.perfil?.perfil!=='admin')return;if(state.monitorBusy){state.monitorRefreshQueued=true;return;}state.monitorBusy=true;await loadOperationalSettings().catch(()=>{});
+    const isAdmin=legacy.perfil?.perfil==='admin';
+    if(!isAdmin&&!legacy.hasScreenAccess?.('gdMonitor'))return;
+    if(state.monitorBusy){state.monitorRefreshQueued=true;return;}
+    state.monitorBusy=true;
+    if(isAdmin)await loadOperationalSettings().catch(()=>{});
     try{
-      const data=await loadAllList();state.manifests=data.manifests;state.pending=data.pending_changes;
-      const visible=data.manifests.filter(m=>['planned','released','in_progress','completed'].includes(m.status));const active=visible.filter(m=>['released','in_progress'].includes(m.status));
-      const details=await mapLimit(visible.slice(0,250),8,m=>invoke({action:'get',id:m.id}).catch(()=>null));const allDetails=details.filter(Boolean);state.monitorData=allDetails.filter(d=>isMonitorOperationalManifest(d.manifest));const activeDetails=state.monitorData.filter(d=>['released','in_progress'].includes(d.manifest.status));const ids=[...new Set(activeDetails.flatMap(d=>d.invoices.map(i=>i.entrega_id).filter(Boolean)))];const chunks=[];for(let i=0;i<ids.length;i+=400)chunks.push(ids.slice(i,i+400));const gpsBatches=await mapLimit(chunks,4,async chunk=>{const {data:batch,error}=await legacy.sb.from('global_rota_monitoramento').select('entrega_id,latitude,longitude,atualizado_em').in('entrega_id',chunk);if(error){console.warn('Monitor GPS:',error.message);return [];}return batch||[];});state.monitorGps=gpsBatches.flat();state.monitorRefreshedAt=new Date().toISOString();renderMonitorCentralUpdate();
+      let data,allDetails,visible,hasMore=false;
+      if(isAdmin){
+        data=await loadAllList();state.manifests=data.manifests;state.pending=data.pending_changes;
+        visible=data.manifests.filter(m=>['planned','released','in_progress','completed'].includes(m.status));
+        allDetails=(await mapLimit(visible.slice(0,250),8,m=>invoke({action:'get',id:m.id}).catch(()=>null))).filter(Boolean);
+        const activeDetails=allDetails.filter(d=>['released','in_progress'].includes(d.manifest?.status));
+        const ids=[...new Set(activeDetails.flatMap(d=>d.invoices.map(i=>i.entrega_id).filter(Boolean)))];
+        const chunks=[];for(let i=0;i<ids.length;i+=400)chunks.push(ids.slice(i,i+400));
+        const gpsBatches=await mapLimit(chunks,4,async chunk=>{const {data:batch,error}=await legacy.sb.from('global_rota_monitoramento').select('entrega_id,latitude,longitude,atualizado_em').in('entrega_id',chunk);if(error){console.warn('Monitor GPS:',error.message);return [];}return batch||[];});
+        state.monitorGps=gpsBatches.flat();hasMore=data.truncated||visible.length>250;
+      }else{
+        data=await invoke({action:'monitor-list',limit:250,offset:0});
+        state.manifests=data.manifests||[];state.pending=[];visible=state.manifests;
+        allDetails=data.details||[];state.monitorGps=data.positions||[];hasMore=data.has_more===true;
+      }
+      state.listTruncated=hasMore;
+      state.monitorData=allDetails.filter(d=>isMonitorOperationalManifest(d.manifest));
+      state.monitorRefreshedAt=new Date().toISOString();renderMonitorCentralUpdate();
       const allInvoices=allDetails.flatMap(d=>d.invoices.map(i=>({d,i})));const done=allInvoices.filter(x=>x.i.delivery_status==='entregue');const pending=allInvoices.length-done.length;const late=Number(state.operationalSettings?.delay_tolerance_minutes||0)*60000;let otd=0,otdEval=0,forecast=0,forecastEval=0,lateCount=0;const now=Date.now();
       for(const {d,i} of allInvoices){const stop=d.stops.find(s=>String(s.id)===String(i.parada_id));const bound=[stop?.janela_fim,stop?.prazo_ate].filter(Boolean).map(Date.parse).filter(Number.isFinite).sort((a,b)=>a-b)[0];if(bound&&i.delivery_status==='entregue'&&i.delivery_completed_at){otdEval++;if(Date.parse(i.delivery_completed_at)<=bound+late)otd++;}const t=monitorTarget(d);if(bound&&i.delivery_status!=='entregue'&&!t.provisional){const route=(d.routes||[]).find(r=>r.status==='active');const eta=(route?.chegadas||[]).find(a=>String(a.stop_id)===String(stop?.id))?.arrival_at;if(eta){forecastEval++;if(Date.parse(eta)<=bound+late&&Date.parse(eta)>=now)forecast++;else lateCount++;}}}
-      const staleCount=activeDetails.filter(d=>monitorTarget(d).signal.color==='red').length;const program=data.manifests.filter(m=>m.status==='planned').length;const completed=visible.filter(m=>m.status==='completed').length;
-      document.getElementById('gdMonitorStats').innerHTML=`<div><span>Programados</span><b>${program}</b></div><div><span>Em viagem</span><b>${active.filter(m=>m.status==='in_progress').length}</b></div><div><span>Concluídos</span><b>${completed}</b></div><div><span>NFs entregues / pendentes</span><b>${done.length} / ${pending}</b></div><div><span>Risco/atraso previsto</span><b>${lateCount}</b></div><div><span>GPS sem comunicação (&gt;60 s)</span><b>${staleCount}</b></div><div><span>OTD realizado*</span><b>${otd}/${otdEval}</b></div><div><span>Previsão de compromisso*</span><b>${forecast}/${forecastEval}</b></div>`;
-      const select=document.getElementById('gdFilterDriver');const current=select.value;const drivers=[...new Map(state.monitorData.map(d=>[d.manifest.motorista_id,d.manifest.motorista_nome]).filter(x=>x[0])).entries()];select.innerHTML='<option value="">Todos os motoristas</option>'+drivers.map(([id,name])=>`<option value="${esc(id)}">${esc(name||id)}</option>`).join('');select.value=current;
-      document.querySelectorAll('.gd-monitor-warning').forEach(x=>x.remove());if(data.truncated||visible.length>250)document.getElementById('gdMonitorList').insertAdjacentHTML('beforebegin',`<div class="gd-monitor-warning gd-alert">${data.truncated?'Há mais de 5.000 registros; os resumos administrativos estão limitados. ':''}${visible.length>250?'Detalhes e eventos foram carregados para até 250 manifestos recentes.':''}</div>`);
-      if(!state.monitorSelected||!state.monitorData.some(d=>String(d.manifest.id)===String(state.monitorSelected)))state.monitorSelected=state.monitorData.find(d=>active.some(m=>m.id===d.manifest.id))?.manifest.id||null;
+      const active=visible.filter(m=>['released','in_progress'].includes(m.status));const staleCount=active.filter(m=>{const d=state.monitorData.find(x=>String(x.manifest.id)===String(m.id));return d&&monitorTarget(d).signal.color==='red';}).length;const program=visible.filter(m=>m.status==='planned').length;const completed=visible.filter(m=>m.status==='completed').length;
+      const stats=document.getElementById('gdMonitorStats');if(stats)stats.innerHTML=`<div><span>Programados</span><b>${program}</b></div><div><span>Em viagem</span><b>${active.filter(m=>m.status==='in_progress').length}</b></div><div><span>Concluídos</span><b>${completed}</b></div><div><span>NFs entregues / pendentes</span><b>${done.length} / ${pending}</b></div><div><span>Risco/atraso previsto</span><b>${lateCount}</b></div><div><span>GPS sem comunicação (&gt;60 s)</span><b>${staleCount}</b></div><div><span>OTD realizado*</span><b>${otd}/${otdEval}</b></div><div><span>Previsão de compromisso*</span><b>${forecast}/${forecastEval}</b></div>`;
+      const select=document.getElementById('gdFilterDriver');if(select){const current=select.value;const drivers=[...new Map(state.monitorData.map(d=>[d.manifest.motorista_id,d.manifest.motorista_nome]).filter(x=>x[0])).entries()];select.innerHTML='<option value="">Todos os motoristas</option>'+drivers.map(([id,name])=>`<option value="${esc(id)}">${esc(name||id)}</option>`).join('');select.value=current;}
+      document.querySelectorAll('.gd-monitor-warning').forEach(x=>x.remove());if(hasMore)document.getElementById('gdMonitorList')?.insertAdjacentHTML('beforebegin',`<div class="gd-monitor-warning gd-alert">${isAdmin&&data.truncated?'Há mais de 5.000 registros; os resumos administrativos estão limitados. ':''}A Torre está exibindo até 250 manifestos recentes nesta atualização.</div>`);
+      if(!state.monitorSelected||!state.monitorData.some(d=>String(d.manifest.id)===String(state.monitorSelected)))state.monitorSelected=state.monitorData.find(d=>['released','in_progress'].includes(d.manifest.status))?.manifest.id||state.monitorData[0]?.manifest.id||null;
       applyMonitorFilters();renderMonitorCentralUpdate();
     }finally{state.monitorBusy=false;if(state.monitorRefreshQueued){state.monitorRefreshQueued=false;setTimeout(()=>loadMonitoring().catch(showError),250);}}
   };
   const refreshSelectedMonitorGps=async()=>{
-    const page=document.getElementById('gdMonitor');if(legacy.perfil?.perfil!=='admin'||state.monitorBusy||document.visibilityState!=='visible'||!page||page.classList.contains('hidden'))return;
-    const detail=state.monitorData.find((item)=>String(item.manifest.id)===String(state.monitorSelected));if(!detail)return;
+    const page=document.getElementById('gdMonitor');const isAdmin=legacy.perfil?.perfil==='admin';
+    if((!isAdmin&&!legacy.hasScreenAccess?.('gdMonitor'))||state.monitorBusy||document.visibilityState!=='visible'||!page||page.classList.contains('hidden'))return;
+    const detail=state.monitorData.find((item)=>String(item.manifest.id)===String(state.monitorSelected));if(!detail||!['released','in_progress'].includes(detail.manifest?.status))return;
     const ids=[...new Set((detail.invoices||[]).map((invoice)=>invoice.entrega_id).filter(Boolean).map(String))];if(!ids.length)return;
-    const previous=getMonitorGps(detail),chunks=[];for(let i=0;i<ids.length;i+=400)chunks.push(ids.slice(i,i+400));
-    const batches=await mapLimit(chunks,4,async(chunk)=>{const {data,error}=await legacy.sb.from('global_rota_monitoramento').select('entrega_id,latitude,longitude,atualizado_em').in('entrega_id',chunk);if(error){console.warn('Atualização GPS da Torre:',error.message);return null;}return data||[];});
-    if(batches.some((batch)=>batch===null))return;
-    const selectedIds=new Set(ids);state.monitorGps=[...(state.monitorGps||[]).filter((row)=>!selectedIds.has(String(row.entrega_id))),...batches.flat()];
+    const previous=getMonitorGps(detail);
+    const result=await invoke({action:'monitor-gps',id:detail.manifest.id});
+    const positions=Array.isArray(result.positions)?result.positions.filter(row=>monitorGeoPoint(row?.latitude,row?.longitude)!==null):[];
+    const refreshedIds=new Set(positions.map(row=>String(row.entrega_id)));
+    state.monitorGps=[...(state.monitorGps||[]).filter(row=>!refreshedIds.has(String(row.entrega_id))),...positions];
     const current=getMonitorGps(detail),changed=!!current&&(!previous||String(current.atualizado_em)!==String(previous.atualizado_em)||current.latitude!==previous.latitude||current.longitude!==previous.longitude);
     state.monitorRefreshedAt=new Date().toISOString();renderMonitorCentralUpdate();
     if(changed)applyMonitorFilters();else refreshMonitorLiveCounters();
@@ -1287,7 +1321,7 @@
     if(state.monitorTimer)clearInterval(state.monitorTimer);state.monitorTimer=setInterval(()=>{if(document.visibilityState==='visible'&&document.getElementById('gdMonitor')&&!document.getElementById('gdMonitor').classList.contains('hidden'))loadMonitoring().catch(showError);},45000);
     if(state.monitorGpsTimer)clearInterval(state.monitorGpsTimer);state.monitorGpsTimer=setInterval(()=>refreshSelectedMonitorGps().catch((error)=>console.warn('Atualização GPS da Torre:',error?.message||error)),5000);
     if(state.monitorClockTimer)clearInterval(state.monitorClockTimer);state.monitorClockTimer=setInterval(refreshMonitorLiveCounters,1000);
-    if(legacy.sb?.channel&&!state.monitorChannel)state.monitorChannel=legacy.sb.channel('gd-control-tower-deliveries').on('postgres_changes',{event:'*',schema:'public',table:'global_entregas'},()=>{if(document.visibilityState==='visible')loadMonitoring().catch(showError);}).subscribe();
+    if(legacy.perfil?.perfil==='admin'&&legacy.sb?.channel&&!state.monitorChannel)state.monitorChannel=legacy.sb.channel('gd-control-tower-deliveries').on('postgres_changes',{event:'*',schema:'public',table:'global_entregas'},()=>{if(document.visibilityState==='visible')loadMonitoring().catch(showError);}).subscribe();
     document.getElementById('gdMonitorRefresh')?.addEventListener('click',()=>loadMonitoring().catch(showError));
     ['gdFilterSearch','gdFilterDriver','gdFilterDateFrom','gdFilterDateTo','gdFilterStatus','gdFilterRisk'].forEach(id=>document.getElementById(id)?.addEventListener('input',applyMonitorFilters));
   };
@@ -1295,5 +1329,5 @@
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',startMonitorUpdates,{once:true});else startMonitorUpdates();
 
   // Expose only the safe UI hooks needed by the legacy app.
-  window.GlobalDriverManifestos={renderDriverHome:()=>refreshDriver(),refresh:()=>legacy.perfil?.perfil==='admin'?loadAdminData():refreshDriver(),onShow:openPageHandler,isCurrentManifestDelivery:(deliveryId)=>{const saved=readActiveTrip();const detail=saved&&detailForManifest(saved.manifest_id);return Boolean(saved&&String(saved.current_delivery_id)===String(deliveryId)&&detail?.invoices?.some((invoice)=>String(invoice.entrega_id)===String(deliveryId)&&invoice.delivery_status!=='entregue'&&!invoice.attempt_failed));},onDeliverySaved:async(deliveryId)=>{const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(deliveryId))return false;return handleTripOutcome(saved.manifest_id,deliveryId);},onDeliveryAttemptFailed:async(deliveryId)=>{const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(deliveryId)||!detailForManifest(saved.manifest_id))return false;await recordTripFailure(saved.manifest_id,deliveryId);return true;}};
+  window.GlobalDriverManifestos={renderDriverHome:()=>refreshDriver(),refresh:()=>legacy.perfil?.perfil==='admin'?loadAdminData():refreshDriver(),onShow:openPageHandler,onProfileLoaded:addNavigation,isCurrentManifestDelivery:(deliveryId)=>{const saved=readActiveTrip();const detail=saved&&detailForManifest(saved.manifest_id);return Boolean(saved&&String(saved.current_delivery_id)===String(deliveryId)&&detail?.invoices?.some((invoice)=>String(invoice.entrega_id)===String(deliveryId)&&invoice.delivery_status!=='entregue'&&!invoice.attempt_failed));},onDeliverySaved:async(deliveryId)=>{const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(deliveryId))return false;return handleTripOutcome(saved.manifest_id,deliveryId);},onDeliveryAttemptFailed:async(deliveryId)=>{const saved=readActiveTrip();if(!saved||String(saved.current_delivery_id)!==String(deliveryId)||!detailForManifest(saved.manifest_id))return false;await recordTripFailure(saved.manifest_id,deliveryId);return true;}};
 })();
