@@ -46,8 +46,8 @@ async function authenticate(req: Request, adminRequired = false) {
   const { data: authData, error: authError } = await db.auth.getUser(jwt);
   if (authError || !authData.user) throw Object.assign(new Error("Sessão inválida"), { status: 401 });
   const { data: profile, error: profileError } = await db.from("global_entrega_usuarios")
-    .select("user_id,nome,perfil,ativo,placa").eq("user_id", authData.user.id).maybeSingle();
-  if (profileError || !profile || profile.ativo !== true || !["admin", "motorista"].includes(profile.perfil)) {
+    .select("user_id,nome,perfil,ativo,placa,telas_acesso").eq("user_id", authData.user.id).maybeSingle();
+  if (profileError || !profile || profile.ativo !== true || !["admin", "motorista", "rastreamento"].includes(profile.perfil)) {
     throw Object.assign(new Error("Perfil inativo ou não autorizado"), { status: 403 });
   }
   if (adminRequired && profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
@@ -61,6 +61,39 @@ async function loadActiveDriver(db: any, driverId: unknown) {
   if (error) throw Object.assign(new Error("Falha ao validar o motorista selecionado"), { status: 500 });
   if (!data || data.ativo !== true || data.perfil !== "motorista") throw Object.assign(new Error("O motorista selecionado não está ativo ou não tem perfil autorizado"), { status: 400 });
   return data;
+}
+
+function validMonitorPosition(row: any) {
+  const rawLat = row?.latitude, rawLng = row?.longitude;
+  if ((typeof rawLat !== "number" && typeof rawLat !== "string") || (typeof rawLng !== "number" && typeof rawLng !== "string") ||
+    (typeof rawLat === "string" && !rawLat.trim()) || (typeof rawLng === "string" && !rawLng.trim())) return false;
+  const lat = Number(rawLat), lng = Number(rawLng);
+  return Number.isFinite(lat) && lat >= -90 && lat <= 90 && Number.isFinite(lng) && lng >= -180 && lng <= 180 && !(lat === 0 && lng === 0);
+}
+
+async function monitorPositions(db: any, deliveryIds: string[]) {
+  const ids = [...new Set(deliveryIds.map(String).filter((id) => uuid(id)))];
+  const rows: any[] = [];
+  for (let start = 0; start < ids.length; start += 400) {
+    const { data, error } = await db.from("global_rota_monitoramento")
+      .select("entrega_id,latitude,longitude,atualizado_em,destino_lat,destino_lng,restante_km,chegada")
+      .in("entrega_id", ids.slice(start, start + 400));
+    if (error) throw Object.assign(new Error("Falha ao consultar as posições registradas"), { status: 500 });
+    rows.push(...(data || []).filter(validMonitorPosition));
+  }
+  return rows;
+}
+
+async function mapLimit<T, R>(items: T[], concurrency: number, mapper: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await mapper(items[index], index);
+    }
+  }));
+  return results;
 }
 
 async function jsonBody(req: Request) {
@@ -556,6 +589,61 @@ Deno.serve(async (req: Request) => {
     }
     const body = await jsonBody(req);
     const op = String(body.action || "");
+    const screens = new Set(Array.isArray(profile.telas_acesso) ? profile.telas_acesso : []);
+    if (profile.perfil === "rastreamento") {
+      const permitted = (op === "legacy-route-monitor" && screens.has("monitoramento")) ||
+        ((op === "monitor-list" || op === "monitor-gps") && screens.has("gdMonitor"));
+      if (!permitted) throw Object.assign(new Error("Esta tela não foi liberada para o usuário de rastreamento"), { status: 403 });
+    }
+
+    if (op === "legacy-route-monitor") {
+      if (profile.perfil !== "admin" && !(profile.perfil === "rastreamento" && screens.has("monitoramento"))) {
+        throw Object.assign(new Error("Acesso ao monitoramento de rotas não autorizado"), { status: 403 });
+      }
+      const { data: deliveries, error } = await db.from("global_entregas")
+        .select("id,numero_nf,destinatario,motorista_nome,endereco_entrega,cidade,uf,motorista_id,status,confirmado,entregue_em")
+        .eq("status", "pendente").eq("confirmado", false).order("created_at", { ascending: false }).range(0, 4999);
+      if (error) throw Object.assign(new Error("Falha ao listar as entregas em aberto"), { status: 500 });
+      const positions = await monitorPositions(db, (deliveries || []).map((row: any) => row.id));
+      return response(req, { deliveries: deliveries || [], positions, has_more: (deliveries || []).length === 5000 });
+    }
+
+    if (op === "monitor-list") {
+      if (profile.perfil !== "admin" && !(profile.perfil === "rastreamento" && screens.has("gdMonitor"))) {
+        throw Object.assign(new Error("Acesso à Torre de Controle não autorizado"), { status: 403 });
+      }
+      const limit = Math.min(250, Math.max(1, Number.isInteger(Number(body.limit)) ? Number(body.limit) : 250));
+      const offset = Math.min(100_000, Math.max(0, Number.isInteger(Number(body.offset)) ? Number(body.offset) : 0));
+      const columns = "id,numero_manifesto,data_emissao,motorista_id,motorista_nome,placa,tipo_veiculo,numero_frete,status,versao_rota,criado_em,liberado_em,iniciado_em,observacoes_originais,totais,entregas_total,entregas_concluidas";
+      const { data: rows, error } = await db.from("global_manifestos").select(columns)
+        .in("status", ["planned", "released", "in_progress", "completed"])
+        .order("criado_em", { ascending: false }).range(offset, offset + limit);
+      if (error) throw Object.assign(new Error("Falha ao listar os manifestos da Torre de Controle"), { status: 500 });
+      const page = (rows || []).slice(0, limit);
+      const details = await mapLimit(page, 6, (manifest: any) => detail(db, manifest, false, false));
+      const activeIds = details.filter((item: any) => ["released", "in_progress"].includes(item.manifest?.status))
+        .flatMap((item: any) => (item.invoices || []).map((invoice: any) => invoice.entrega_id).filter(Boolean));
+      const positions = await monitorPositions(db, activeIds);
+      return response(req, {
+        manifests: details.map((item: any) => item.manifest), details, positions,
+        has_more: (rows || []).length > limit, next_offset: offset + page.length,
+      });
+    }
+
+    if (op === "monitor-gps") {
+      if (profile.perfil !== "admin" && !(profile.perfil === "rastreamento" && screens.has("gdMonitor"))) {
+        throw Object.assign(new Error("Acesso à localização da Torre não autorizado"), { status: 403 });
+      }
+      const manifestId = String(body.id || "");
+      if (!uuid(manifestId)) throw Object.assign(new Error("Identificador de manifesto inválido"), { status: 400 });
+      const { data: manifest, error: manifestError } = await db.from("global_manifestos").select("id,status").eq("id", manifestId).maybeSingle();
+      if (manifestError || !manifest) throw Object.assign(new Error("Manifesto não encontrado"), { status: 404 });
+      if (!["released", "in_progress"].includes(manifest.status)) return response(req, { positions: [] });
+      const { data: links, error: linksError } = await db.from("global_manifesto_entregas").select("entrega_id").eq("manifesto_id", manifestId);
+      if (linksError) throw Object.assign(new Error("Falha ao consultar entregas do manifesto"), { status: 500 });
+      const positions = await monitorPositions(db, (links || []).map((row: any) => row.entrega_id).filter(Boolean));
+      return response(req, { positions });
+    }
 
     if (op === "list-unread-messages") {
       const isAdmin = profile.perfil === "admin";
