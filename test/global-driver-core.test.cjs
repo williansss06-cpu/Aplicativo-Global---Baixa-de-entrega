@@ -264,6 +264,38 @@ test('extrai campos por coluna, separa cidade/endereço e confere os totais impr
   assert.equal(parsed.rules.find((rule) => rule.kind === 'appointment').association_status, 'unresolved');
 });
 
+test('OCR de PDF escaneado extrai a NF como candidata e preserva observações para conferência', () => {
+  const text = [
+    'MUNDIAL LOGISTICA INTEGRADA LTDA MAN | FESTO',
+    'N° 55555',
+    'ISO4F48 MOTORISTA TESTE 12345678 11999999999',
+    'Frete 7654321 14/12/2026 DESTINATARIO TESTE Itu - SP 9001234 2 12,50 15,25 100,00',
+    'AVENIDA TESTE, 10 - JARDIM',
+    'OLIVEIRA',
+    'OBSERVAÇÕES OPERACIONAIS: OBSERVAÇÕES FISCAIS:',
+    '- PEDIDO 9000001 ENTREGA DIA 15/12/26 AS 8HS - KIT EPI OBRIGATÓRIO',
+    'https://example.invalid/manifest'
+  ].join('\n');
+  const header = core.extractOcrManifestHeader(text);
+  assert.equal(header.manifest_number, '55555');
+  assert.equal(header.issue_date, '2026-12-14');
+  assert.equal(header.driver_name, 'MOTORISTA TESTE');
+  assert.equal(header.vehicle_plate, 'ISO4F48');
+  assert.equal(header.invoices.length, 1);
+  assert.equal(header.invoices[0].invoice_number, '9001234');
+  assert.equal(header.invoices[0].freight_number, '7654321');
+  assert.equal(header.invoices[0].recipient, 'DESTINATARIO TESTE');
+  assert.equal(header.invoices[0].address, 'AVENIDA TESTE, 10 - JARDIM OLIVEIRA');
+  assert.deepEqual([header.invoices[0].city, header.invoices[0].state], ['Itu', 'SP']);
+  assert.equal(header.invoices[0].volumes, 2);
+  assert.deepEqual([header.invoices[0].real_weight_kg, header.invoices[0].taxed_weight_kg, header.invoices[0].invoice_value], [12.5, 15.25, 100]);
+  assert.equal(header.invoices[0].confidence, 'ocr_candidate');
+  assert.equal(header.invoices[0].needs_manual_confirmation, true);
+  assert.match(header.original_observations, /PEDIDO 9000001/);
+  assert.match(header.warnings.join(' '), /OCR/);
+  assert.equal(header.totals_match, null);
+});
+
 test('converte horário local do negócio para UTC sem depender do fuso do computador', () => {
   assert.equal(core.businessEpoch('2027-02-15T08:00'), Date.parse('2027-02-15T11:00:00Z'));
 });

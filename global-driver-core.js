@@ -409,6 +409,109 @@
     return header;
   }
 
+  function extractOcrManifestHeader(ocrText) {
+    const raw = String(ocrText || '').replace(/\r/g, '');
+    const sourceLines = raw.split('\n').map(clean).filter(Boolean);
+    const header = extractManifestHeader(sourceLines);
+    const titleNumber = raw.match(/MAN(?:IFESTO|[\s|]*FESTO)[\s\S]{0,220}?\bN(?:[º°.]|UMERO)?\s*[:#-]?\s*(\d{3,15})\b/i);
+    if (titleNumber) header.manifest_number = titleNumber[1];
+    if (header.manifest_number) header.warnings = header.warnings.filter((warning) => !/número do manifesto não identificado/i.test(warning));
+
+    const dates = [...raw.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)];
+    if (!header.issue_date && dates.length) header.issue_date = parseDateTime(dates[0][1], dates[0][2], dates[0][3], 0)?.slice(0, 10) || null;
+
+    const platePattern = /\b([A-Z]{3}[- ]?\d[A-Z0-9]\d{2}|[A-Z]{3}[- ]?\d{4})\b/i;
+    for (const line of sourceLines) {
+      const plate = line.match(platePattern);
+      if (!plate) continue;
+      header.vehicle_plate ||= plate[1].replace(/[ -]/g, '').toUpperCase();
+      const driver = line.slice((plate.index || 0) + plate[0].length).match(/^\s+(.+?)\s+\d{7,11}\b/);
+      if (driver) header.driver_name ||= clean(driver[1]);
+    }
+
+    const operationalIndex = sourceLines.findIndex((line) => /OBSERVA[CÇ][OÕ]ES\s+OPERACIONAIS?/i.test(line));
+    if (operationalIndex >= 0) {
+      const heading = sourceLines[operationalIndex];
+      const sameLine = heading.replace(/^.*?OBSERVA[CÇ][OÕ]ES\s+OPERACIONAIS?\s*:?/i, '').replace(/OBSERVA[CÇ][OÕ]ES\s+FISCAIS?.*$/i, '').trim();
+      const notes = sameLine ? [sameLine] : [];
+      for (const line of sourceLines.slice(operationalIndex + 1, operationalIndex + 8)) {
+        if (/https?:\/\//i.test(line) || /^\d{1,3}(?:\/\d{1,3})?$/.test(line)) break;
+        if (/OBSERVA[CÇ][OÕ]ES\s+FISCAIS?/i.test(line)) continue;
+        notes.push(line);
+      }
+      if (notes.length) header.original_observations = notes.join('\n');
+    }
+
+    const moneyPattern = /(?<![\d.,])(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}\b/g;
+    const invoices = [];
+    const freightNumbers = new Set();
+    for (let lineIndex = 0; lineIndex < sourceLines.length; lineIndex++) {
+      const line = sourceLines[lineIndex];
+      const amounts = [...line.matchAll(moneyPattern)];
+      if (amounts.length < 2) continue;
+      const firstAmountIndex = amounts[0].index;
+      const prefix = line.slice(0, firstAmountIndex);
+      const withoutDates = prefix.replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g, ' ');
+      const integerMatches = [...withoutDates.matchAll(/\b\d{4,12}\b/g)];
+      if (!integerMatches.length) continue;
+      const invoiceMatch = integerMatches[integerMatches.length - 1];
+      const invoiceNumber = invoiceMatch[0].replace(/^0+(?=\d)/, '');
+      if (!invoiceNumber || invoices.some((invoice) => invoice.invoice_number === invoiceNumber)) continue;
+
+      const beforeInvoice = withoutDates.slice(0, invoiceMatch.index).replace(/^.*?\bFRETE\s+\d{4,12}\b/i, '').trim();
+      const stateMatch = beforeInvoice.match(/^(.*?)(?:\s+)([A-ZÀ-ÿ][a-zà-ÿ]+(?:\s+[A-ZÀ-ÿ][a-zà-ÿ]+){0,2})\s*[-,]\s*([A-Z]{2})$/);
+      const recipient = stateMatch ? clean(stateMatch[1]) : clean(beforeInvoice.replace(/\s+[-,]\s*[A-Z]{2}$/i, ''));
+      const city = stateMatch ? clean(stateMatch[2]) : '';
+      const state = stateMatch ? stateMatch[3].toUpperCase() : '';
+      const afterInvoice = withoutDates.slice(invoiceMatch.index + invoiceMatch[0].length, firstAmountIndex);
+      const volumeMatch = afterInvoice.match(/\b(\d{1,3})\b/);
+      const parsedAmounts = amounts.map((match) => parseBrazilianNumber(match[0])).filter((value) => Number.isFinite(value));
+      const freightMatch = line.match(/\bFRETE\s+(\d{4,12})\b/i);
+      if (freightMatch) freightNumbers.add(freightMatch[1]);
+
+      let address = '';
+      for (let addressIndex = lineIndex + 1; addressIndex < Math.min(sourceLines.length, lineIndex + 4); addressIndex++) {
+        const candidate = sourceLines[addressIndex];
+        if (/OBSERVA[CÇ][OÕ]ES|https?:\/\//i.test(candidate)) break;
+        if (/^(?:RUA|AVENIDA|AV\.?|ALAMEDA|RODOVIA|ESTRADA|TRAVESSA|PRA[CÇ]A|R\.)\b/i.test(candidate)) {
+          const parts = [candidate];
+          const continuation = sourceLines[addressIndex + 1] || '';
+          if (/^[A-ZÀ-Ÿa-zà-ÿ][A-ZÀ-Ÿa-zà-ÿ .'-]{0,38}$/.test(continuation) && !/^(?:OBSERVA[CÇ][OÕ]ES|FRETE|TENDA|CLIENTE)\b/i.test(continuation)) parts.push(continuation);
+          address = clean(parts.join(' '));
+          break;
+        }
+      }
+
+      invoices.push({
+        invoice_number: invoiceNumber,
+        recipient,
+        address,
+        city,
+        state,
+        volumes: volumeMatch ? Number(volumeMatch[1]) : null,
+        real_weight_kg: parsedAmounts.length >= 3 ? parsedAmounts[0] : null,
+        taxed_weight_kg: parsedAmounts.length >= 3 ? parsedAmounts[1] : null,
+        invoice_value: parsedAmounts.length >= 3 ? parsedAmounts[parsedAmounts.length - 1] : null,
+        freight_number: freightMatch?.[1] || null,
+        confidence: 'ocr_candidate',
+        needs_manual_confirmation: true,
+      });
+    }
+
+    if (invoices.length) {
+      header.invoices = invoices;
+      header.freight_numbers = invoices.filter((invoice) => invoice.freight_number).map((invoice) => ({ invoice_number: invoice.invoice_number, freight_number: invoice.freight_number }));
+      if (!header.freight_number && freightNumbers.size === 1) header.freight_number = [...freightNumbers][0];
+      const sum = (key) => invoices.reduce((total, invoice) => total + (Number.isFinite(Number(invoice[key])) ? Number(invoice[key]) : 0), 0);
+      header.printed_totals = null;
+      header.totals_match = null;
+      header.totals = { invoice_count: invoices.length, volumes: sum('volumes'), real_weight_kg: sum('real_weight_kg'), taxed_weight_kg: sum('taxed_weight_kg'), invoice_value: sum('invoice_value') };
+      header.warnings = header.warnings.filter((warning) => !/n(?:enhuma|ão) nf foi identificada/i.test(warning));
+      header.warnings.push('Dados candidatos reconhecidos por OCR. Confira NF, destinatário, endereço, cidade/UF, volumes, pesos, valor e observações no PDF antes de salvar.');
+    }
+    return header;
+  }
+
   function matchOrderRestrictions(parsed, deliveries) {
     const entries = deliveries || [];
     return (parsed?.rules || []).map((rule) => {
@@ -883,5 +986,5 @@
     return scope === 'manifesto';
   }
 
-  return Object.freeze({ fold, clean, manifestRouteLocation, externalNavigationUrl, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid });
+  return Object.freeze({ fold, clean, manifestRouteLocation, externalNavigationUrl, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, extractOcrManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid });
 });

@@ -188,6 +188,84 @@
     if(profilePlate&&extractedPlate&&profilePlate!==extractedPlate)return null;
     return candidates[0];
   };
+  let tesseractScriptPromise = null;
+  const loadTesseract = () => {
+    if (window.Tesseract?.createWorker) return Promise.resolve(window.Tesseract);
+    if (!tesseractScriptPromise) {
+      tesseractScriptPromise = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
+        script.async = true;
+        script.onload = () => window.Tesseract?.createWorker ? resolve(window.Tesseract) : reject(new Error('A biblioteca de OCR não carregou corretamente.'));
+        script.onerror = () => reject(new Error('Não foi possível carregar o OCR. Verifique a conexão e tente novamente.'));
+        document.head.append(script);
+      }).catch((error) => { tesseractScriptPromise = null; throw error; });
+    }
+    return tesseractScriptPromise;
+  };
+  const rotateOcrCanvas = (source, degrees) => {
+    if (!degrees) return source;
+    const rotated = document.createElement('canvas');
+    rotated.width = source.height; rotated.height = source.width;
+    const context = rotated.getContext('2d');
+    if (!context) throw new Error('Não foi possível preparar a imagem para OCR.');
+    context.translate(rotated.width / 2, rotated.height / 2);
+    context.rotate(degrees * Math.PI / 180);
+    context.drawImage(source, -source.width / 2, -source.height / 2);
+    return rotated;
+  };
+  const ocrScannedPdf = async (pdf) => {
+    const Tesseract = await loadTesseract();
+    let lastProgress = -10;
+    const worker = await Tesseract.createWorker('por+eng', 1, {
+      workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js',
+      logger: (message) => {
+        if (message.status !== 'recognizing text') return;
+        const progress = Math.floor((message.progress || 0) * 100);
+        if (progress === 100 || progress - lastProgress >= 20) {
+          lastProgress = progress;
+          showMessage(`PDF escaneado: OCR local em andamento (${progress}%).`, 'gd-alert');
+        }
+      }
+    });
+    const pagesText = [];
+    try {
+      await worker.setParameters({ tessedit_pageseg_mode: '6' });
+      for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
+        showMessage(`PDF escaneado: OCR local na página ${pageNo} de ${pdf.numPages}.`, 'gd-alert');
+        const page = await pdf.getPage(pageNo);
+        const pageBox = page.view || [0, 0, 612, 792];
+        const scale = Math.min(4, 3000 / Math.max(pageBox[2] - pageBox[0], pageBox[3] - pageBox[1]));
+        const viewport = page.getViewport({ scale });
+        const source = document.createElement('canvas');
+        source.width = Math.ceil(viewport.width); source.height = Math.ceil(viewport.height);
+        const context = source.getContext('2d');
+        if (!context) throw new Error('Não foi possível rasterizar a página do PDF.');
+        await page.render({ canvasContext: context, viewport }).promise;
+
+        let best = { text: '', score: -1 };
+        for (const rotation of [0, 270, 90, 180]) {
+          let candidateCanvas = source;
+          try {
+            if (rotation) candidateCanvas = rotateOcrCanvas(source, rotation);
+            const { data } = await worker.recognize(candidateCanvas, { rotateAuto: true }, { text: true });
+            const text = String(data?.text || '');
+            const candidate = core.extractOcrManifestHeader(text);
+            const score = candidate.invoices.length * 10000 + (candidate.manifest_number ? 1500 : 0) + Number(data?.confidence || 0);
+            if (score > best.score) best = { text, score };
+            if (candidate.invoices.length && candidate.manifest_number) break;
+          } finally {
+            if (candidateCanvas !== source) { candidateCanvas.width = 0; candidateCanvas.height = 0; }
+          }
+        }
+        pagesText.push(best.text);
+        source.width = 0; source.height = 0;
+      }
+    } finally {
+      await worker.terminate();
+    }
+    return pagesText.join('\n\n');
+  };
   const parsePdf = async (file) => {
     if (!file || file.size < 5 || file.size > 20 * 1024 * 1024) throw new Error('Selecione um PDF de até 20 MB.');
     const buffer = await file.arrayBuffer();
@@ -203,7 +281,15 @@
       const grouped = core.groupPdfTextItems(content.items);
       for (const row of grouped) lines.push({ page:pageNo, y:row.y, text:row.text, items:row.items });
     }
-    const extracted = core.extractManifestHeader(lines);
+    let extracted = core.extractManifestHeader(lines);
+    let ocrAttempted = false, ocrError = null;
+    if (!extracted.invoices.length) {
+      ocrAttempted = true;
+      try {
+        const ocrText = await ocrScannedPdf(pdf);
+        extracted = core.extractOcrManifestHeader(ocrText);
+      } catch (error) { ocrError = error?.message || 'Falha desconhecida no OCR.'; }
+    }
     state.file = file; state.fileHash = sha; state.fileUrl = URL.createObjectURL(file);
     state.form = newForm(); state.form.parsed_header = extracted;
     state.form.manifest_number = extracted.manifest_number || '';
@@ -228,7 +314,10 @@
     grouping.groups.forEach((indices)=>{const sharedStop=state.invoices[indices[0]]?.stop_id;if(!sharedStop)return;indices.slice(1).forEach((index)=>{state.invoices[index].stop_id=sharedStop;state.autoGroupedInvoiceCount++;});});
     state.active = state.form.id; state.activeDetail = null; state.route = null; state.routeId = null;
     await renderEditor();
-    if (!extracted.original_observations) showMessage('PDF importado. Confira os dados; complete apenas o que não foi identificado com segurança.', 'gd-alert');
+    if (ocrError) showMessage(`PDF sem texto selecionável; o OCR não pôde ser concluído: ${ocrError} Nenhum manifesto foi salvo.`, 'gd-alert danger');
+    else if (ocrAttempted && extracted.invoices.length) showMessage(`PDF escaneado lido por OCR local. ${extracted.invoices.length} entrega(s) candidata(s) carregada(s); confira todos os campos no documento antes de salvar.`, 'gd-alert');
+    else if (ocrAttempted) showMessage('O PDF foi lido por OCR, mas nenhuma NF foi identificada com segurança. Nenhum manifesto foi salvo; confira o arquivo ou inclua as entregas manualmente.', 'gd-alert danger');
+    else if (!extracted.original_observations) showMessage('PDF importado. Confira os dados; complete apenas o que não foi identificado com segurança.', 'gd-alert');
     else showMessage('PDF importado. Confira as entregas e observações; o sistema validará os dados antes de calcular e liberar.', 'gd-alert');
   };
   const invoiceOptions = (selected = '') => '<option value="">Selecione a NF após conferir</option>' + state.invoices.map((n, i) => `<option value="${i}" ${String(i)===String(selected)?'selected':''}>NF ${esc(n.invoice_number || `sem número (${i+1})`)} — ${esc(n.recipient || 'destinatário a confirmar')}</option>`).join('');
