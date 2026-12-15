@@ -136,6 +136,18 @@ test('escrita de perfis não é direta e os campos permitidos na baixa mantêm a
   assert.match(migration, /global_driver_user_has_permission\(p_actor, 'motoristas\.manage_permissions'\)/);
 });
 
+test('Dashboard informa o escopo permitido e não amplia a leitura de entregas', () => {
+  assert.match(index, /id="dashboardScopeNotice"/);
+  assert.match(index, /if\(id==='dashboard'\)carregarDashboard\(\)/);
+  const dashboard = index.slice(index.indexOf('async function carregarDashboard(){'), index.indexOf('async function carregarEntregas(){'));
+  assert.match(dashboard, /permissionCodes\.has\('entregas\.view'\)/);
+  assert.match(dashboard, /if\(!hasDeliveryAccess\)[\s\S]*Nenhum registro foi consultado[\s\S]*return/);
+  assert.doesNotMatch(dashboard, /sb\.from\('global_entregas'\)/);
+  const loader = index.slice(index.indexOf('async function carregarEntregas(){'), index.indexOf('function proofButton'));
+  assert.match(loader, /if\(perfil\?\.perfil!=='admin'\)q=q\.eq\('motorista_id',perfil\.user_id\)/);
+  assert.match(loader, /Entregas de outros motoristas permanecem ocultas/);
+});
+
 test('token push mantém segredo fora de leitura direta e recebe grant somente via fluxo nativo autorizado', () => {
   assert.match(migration, /\('global_driver_push_tokens','SELECT','false'\)/);
   assert.match(migration, /user_id = auth\.uid\(\) AND public\.global_driver_has_permission\(''rotaIntegrada\.receive_notifications''\)/);
