@@ -2,10 +2,13 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const ALLOWED_ORIGINS = new Set([
   "https://williansss06-cpu.github.io",
+  "capacitor://localhost",
+  "ionic://localhost",
+  "https://localhost",
+  "http://localhost",
   "http://localhost:5500",
   "http://127.0.0.1:5500",
 ]);
-const ALLOWED_SCREENS = new Set(["monitoramento", "gdMonitor"]);
 const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-api-version",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -19,37 +22,55 @@ function corsHeadersFor(req: Request) {
   if (ALLOWED_ORIGINS.has(origin)) headers["Access-Control-Allow-Origin"] = origin;
   return headers;
 }
-
 function response(req: Request, body: unknown, status = 200) {
-  const headers: Record<string, string> = { ...corsHeadersFor(req), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
-  return new Response(JSON.stringify(body), { status, headers });
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeadersFor(req), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
 }
-
-function normalizeScreens(value: unknown): string[] | null {
-  if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || !ALLOWED_SCREENS.has(item))) return null;
-  return [...new Set(value)];
-}
+function fail(message: string, status = 400) { return Object.assign(new Error(message), { status }); }
 
 async function authenticateAdmin(req: Request) {
   const url = Deno.env.get("SUPABASE_URL");
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const publishableKey = Deno.env.get("SUPABASE_ANON_KEY");
-  if (!url || !serviceKey || !publishableKey) throw Object.assign(new Error("Configuração indisponível"), { status: 503 });
-
+  if (!url || !serviceKey || !publishableKey) throw fail("Configuração indisponível", 503);
   const token = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
-  if (!token) throw Object.assign(new Error("Sessão obrigatória"), { status: 401 });
+  if (!token) throw fail("Sessão obrigatória", 401);
 
   const admin = createClient(url, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } });
   const client = createClient(url, publishableKey, { auth: { autoRefreshToken: false, persistSession: false } });
   const { data: { user }, error: authError } = await client.auth.getUser(token);
-  if (authError || !user) throw Object.assign(new Error("Sessão inválida"), { status: 401 });
-
+  if (authError || !user) throw fail("Sessão inválida", 401);
   const { data: actor, error: actorError } = await admin.from("global_entrega_usuarios")
     .select("perfil,ativo").eq("user_id", user.id).maybeSingle();
   if (actorError || actor?.perfil !== "admin" || actor?.ativo !== true) {
-    throw Object.assign(new Error("Acesso exclusivo ao administrador ativo"), { status: 403 });
+    throw fail("Acesso exclusivo ao administrador ativo", 403);
   }
-  return { admin, user };
+  const { data: rows, error: permissionsError } = await admin.from("global_driver_user_permissions")
+    .select("permission_code").eq("user_id", user.id);
+  if (permissionsError) throw fail("A matriz de permissões não está disponível", 503);
+  const grantCodes = (rows || []).map((row: any) => String(row.permission_code));
+  const { data: enabled, error: catalogError } = await admin.from("global_driver_permission_catalog")
+    .select("permission_code").eq("enabled", true).in("permission_code", grantCodes.length ? grantCodes : ["__none__"]);
+  if (catalogError) throw fail("Catálogo ativo de permissões indisponível", 503);
+  return { admin, user, permissions: new Set<string>((enabled || []).map((row: any) => String(row.permission_code))) };
+}
+function requirePermission(permissions: Set<string>, code: string) {
+  if (!permissions.has(code)) throw fail(`Permissão necessária: ${code}`, 403);
+}
+function parseCodes(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > 200 || value.some((item) => typeof item !== "string" || item.length > 120)) return null;
+  return [...new Set(value as string[])];
+}
+function legacyScreensToCodes(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.some((item) => !["monitoramento", "gdMonitor"].includes(item))) return null;
+  const permissions = new Set<string>();
+  for (const screen of value as string[]) {
+    if (screen === "monitoramento") ["monitoramento.view", "monitoramento.view_gps"].forEach((code) => permissions.add(code));
+    if (screen === "gdMonitor") ["gdMonitor.view", "gdMonitor.view_gps", "gdMonitor.read_messages"].forEach((code) => permissions.add(code));
+  }
+  return [...permissions];
 }
 
 Deno.serve(async (req: Request) => {
@@ -58,61 +79,61 @@ Deno.serve(async (req: Request) => {
   if (!ALLOWED_ORIGINS.has(req.headers.get("Origin") || "")) return response(req, { error: "Origem não autorizada" }, 403);
 
   try {
-    const { admin, user } = await authenticateAdmin(req);
-    const body = await req.json();
+    const { admin, user, permissions } = await authenticateAdmin(req);
+    const body = await req.json().catch(() => null);
     if (!body || typeof body !== "object" || Array.isArray(body)) return response(req, { error: "Solicitação inválida" }, 400);
 
-    if (body.action === "update_screens") {
+    const action = String(body.action || "create");
+    if (action === "update_permissions" || action === "update_screens") {
+      requirePermission(permissions, "motoristas.view");
+      requirePermission(permissions, "motoristas.manage_permissions");
       const targetId = String(body.user_id || "");
-      const screens = normalizeScreens(body.telas_acesso);
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(targetId) || !screens) {
-        return response(req, { error: "Usuário ou permissões inválidos" }, 400);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(targetId)) {
+        return response(req, { error: "Identificador de usuário inválido" }, 400);
       }
-      const { error } = await admin.rpc("global_usuario_atualizar_telas_app", {
-        p_ator: user.id,
-        p_usuario: targetId,
-        p_telas: screens,
+      const requested = action === "update_screens" ? legacyScreensToCodes(body.telas_acesso) : parseCodes(body.permission_codes);
+      if (!requested) return response(req, { error: "Lista de permissões inválida" }, 400);
+      const { error } = await admin.rpc("global_driver_replace_user_permissions", {
+        p_actor: user.id, p_target: targetId, p_permission_codes: requested,
       });
-      if (error) return response(req, { error: error.message || "Não foi possível atualizar os acessos" }, 409);
-      return response(req, { success: true, user_id: targetId, telas_acesso: screens });
+      if (error) return response(req, { error: error.message || "Não foi possível atualizar as permissões" }, 409);
+      return response(req, { success: true, user_id: targetId, permission_codes: requested });
     }
 
-    if (body.action && body.action !== "create") return response(req, { error: "Ação inválida" }, 400);
+    if (action !== "create") return response(req, { error: "Ação inválida" }, 400);
+    requirePermission(permissions, "motoristas.view");
+    requirePermission(permissions, "motoristas.create");
+    requirePermission(permissions, "motoristas.manage_permissions");
     const nome = String(body.nome ?? body.name ?? "").trim();
     const email = String(body.email ?? "").trim().toLowerCase();
     const senha = String(body.senha ?? body.password ?? body.senha_inicial ?? "");
     const placa = String(body.placa ?? body.placa_padrao ?? "").trim().toUpperCase();
     const perfil = String(body.perfil || "motorista");
-    const requestedScreens = normalizeScreens(body.telas_acesso ?? []);
+    let permissionCodes = body.permission_codes === undefined
+      ? legacyScreensToCodes(body.telas_acesso ?? [])
+      : parseCodes(body.permission_codes);
 
-    if (!nome || !email || !email.includes("@") || senha.length < 8) {
-      return response(req, { error: "Informe nome, e-mail e senha de pelo menos 8 caracteres" }, 400);
+    if (!nome || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || senha.length < 8) {
+      return response(req, { error: "Informe nome, e-mail válido e senha de pelo menos 8 caracteres" }, 400);
     }
-    if (!(["motorista", "rastreamento"] as string[]).includes(perfil)) {
+    if (!( ["motorista", "rastreamento"] as string[]).includes(perfil)) {
       return response(req, { error: "Só é possível cadastrar perfil de motorista ou rastreamento" }, 400);
     }
-    if (!requestedScreens) return response(req, { error: "Selecione apenas telas disponíveis" }, 400);
-    const screens = perfil === "rastreamento" ? requestedScreens : [];
-    if (perfil === "rastreamento" && screens.length === 0) {
-      return response(req, { error: "Libere ao menos uma tela para o usuário de rastreamento" }, 400);
-    }
+    if (!permissionCodes) return response(req, { error: "Lista de permissões inválida" }, 400);
 
     const { data: created, error: createError } = await admin.auth.admin.createUser({
-      email,
-      password: senha,
-      email_confirm: true,
-      user_metadata: { nome, perfil },
+      email, password: senha, email_confirm: true, user_metadata: { nome, perfil },
     });
     if (createError || !created.user) return response(req, { error: createError?.message || "Não foi possível criar a conta" }, 400);
 
-    const { error: profileError } = await admin.rpc("global_usuario_criar_perfil_app", {
-      p_ator: user.id,
-      p_usuario: created.user.id,
-      p_nome: nome,
+    const { error: profileError } = await admin.rpc("global_driver_create_profile_with_permissions", {
+      p_actor: user.id,
+      p_user: created.user.id,
+      p_name: nome,
       p_email: email,
-      p_perfil: perfil,
-      p_placa: perfil === "motorista" ? (placa || null) : null,
-      p_telas: screens,
+      p_profile: perfil,
+      p_plate: perfil === "motorista" ? (placa || null) : null,
+      p_permission_codes: permissionCodes,
     });
     if (profileError) {
       const { error: cleanupError } = await admin.auth.admin.deleteUser(created.user.id);
@@ -127,13 +148,12 @@ Deno.serve(async (req: Request) => {
     }
 
     return response(req, {
-      success: true,
-      ok: true,
-      user_id: created.user.id,
-      user: { id: created.user.id, email, nome, perfil, telas_acesso: screens },
+      success: true, ok: true, user_id: created.user.id,
+      user: { id: created.user.id, email, nome, perfil, permission_codes: permissionCodes },
     }, 201);
   } catch (error) {
     const status = Number((error as any)?.status) || 500;
-    return response(req, { error: (error as Error)?.message || "Erro ao cadastrar usuário" }, status);
+    const message = (error as Error)?.message || "Erro ao cadastrar usuário";
+    return response(req, { error: status >= 500 && status !== 503 ? "Falha interna no gerenciamento de usuários" : message }, status);
   }
 });

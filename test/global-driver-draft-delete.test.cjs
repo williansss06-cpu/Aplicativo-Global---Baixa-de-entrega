@@ -12,7 +12,7 @@ const preservationMigration = fs.readFileSync(path.join(root, 'supabase/migratio
 const migration = `${initialMigration}\n${preservationMigration}`;
 
 test('botão de exclusão só é renderizado para draft e explica a preservação da auditoria', () => {
-  assert.match(ui, /m\.status==='draft'\?`<button[^`]*data-gd-delete-draft=/);
+  assert.match(ui, /m\.status==='draft'&&legacy\.hasPermission\?\.\('manifestos\.delete_draft'\)\?`<button[^`]*data-gd-delete-draft=/);
   assert.match(ui, /Excluir definitivamente o rascunho do manifesto/);
   assert.match(ui, /confirmações administrativas serão mantidas em auditoria/);
   assert.match(ui, /rpc\('global_manifesto_excluir_rascunho',\{p_manifesto:id\}\)/);

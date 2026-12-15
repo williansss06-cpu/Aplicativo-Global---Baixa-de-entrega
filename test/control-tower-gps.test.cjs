@@ -159,5 +159,5 @@ test('captura e envio de GPS também rejeitam coordenadas não utilizáveis', ()
   assert.match(indexSource, /function pontoCoordenadoValido\(latitude,longitude\)/);
   assert.match(indexSource, /const ponto=pontoCoordenadoValido\(p\?\.coords\?\.latitude,p\?\.coords\?\.longitude\)/);
   assert.match(indexSource, /const origem=pontoCoordenadoValido\(p\.coords\.latitude,p\.coords\.longitude\)/);
-  assert.match(indexSource, /global-driver-manifests\.js\?v=tower-active-only-20261214/);
+  assert.match(indexSource, /global-driver-manifests\.js\?v=permission-matrix-20261215/);
 });

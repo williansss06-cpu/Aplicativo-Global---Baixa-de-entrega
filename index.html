@@ -114,6 +114,7 @@ body.proof-open{overflow:hidden;touch-action:none}
 .native-download ol{padding-left:18px;margin:6px 0 0;line-height:1.4}
 .native-download .pilot-note{font-size:10px;line-height:1.3;color:#adb6bf;margin:7px 0 0}
 
+.permission-matrix{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;max-height:520px;overflow:auto}.permission-screen{border:1px solid #d9dee4;border-radius:9px;padding:9px;margin:0;min-width:0}.permission-screen legend{font-weight:800;padding:0 5px}.permission-tools{display:flex;gap:5px;flex-wrap:wrap;margin:4px 0 8px}.permission-tools .btn{padding:5px 7px;font-size:11px}.permission-actions{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}.permission-actions label{display:flex;align-items:center;gap:4px;font-size:11px;margin:2px 0}.permission-actions input{width:auto;min-height:0;margin:0}.user-permissions{min-width:460px;max-height:260px}@media(max-width:600px){.permission-matrix{grid-template-columns:1fr}.permission-actions{grid-template-columns:1fr 1fr}}
 </style>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
@@ -180,10 +181,10 @@ body.nav-screen{overflow:hidden!important}
 
 <section id="motoristas" class="page hidden">
  <h1>Usuários e acessos</h1><div class="sub">Cadastre motoristas ou usuários de rastreamento e escolha as telas autorizadas.</div>
- <div class="panel"><h2>Novo usuário</h2><div class="grid2"><div><label>Nome *</label><input id="mNome" autocomplete="name"></div><div><label>E-mail/Login *</label><input id="mEmail" type="email" autocomplete="email"></div><div><label>Senha inicial *</label><input id="mSenha" type="password" minlength="8" autocomplete="new-password"></div><div><label>Perfil *</label><select id="mPerfil" onchange="atualizarCamposPerfil()"><option value="motorista">Motorista</option><option value="rastreamento">Rastreamento</option></select></div><div id="mPlacaField"><label>Placa padrão</label><input id="mPlaca" autocomplete="off"></div></div>
- <fieldset id="mScreenPermissions" class="hidden" style="margin-top:14px;border:1px solid #d9dee4;border-radius:10px;padding:14px"><legend>Telas liberadas para rastreamento</legend><p class="sub">Acesso somente para consulta. Cadastro, entregas, PDFs, mensagens e ações operacionais continuam restritos à administração e aos motoristas.</p><label><input type="checkbox" data-screen-choice="monitoramento" style="width:auto"> Monitoramento de Rotas</label><label><input type="checkbox" data-screen-choice="gdMonitor" style="width:auto"> Torre de Controle</label></fieldset>
+ <div id="userCreationPanel" class="panel"><h2>Novo usuário</h2><div class="grid2"><div><label>Nome *</label><input id="mNome" autocomplete="name"></div><div><label>E-mail/Login *</label><input id="mEmail" type="email" autocomplete="email"></div><div><label>Senha inicial *</label><input id="mSenha" type="password" minlength="8" autocomplete="new-password"></div><div><label>Perfil *</label><select id="mPerfil" onchange="atualizarCamposPerfil()"><option value="motorista">Motorista</option><option value="rastreamento">Rastreamento</option></select></div><div id="mPlacaField"><label>Placa padrão</label><input id="mPlaca" autocomplete="off"></div></div>
+ <fieldset id="mPermissionFieldset" style="margin-top:14px;border:1px solid #d9dee4;border-radius:10px;padding:14px"><legend>Permissões iniciais (opcional)</legend><p class="sub">Nenhum acesso operacional é concedido automaticamente pelo perfil. Selecione individualmente telas e ações.</p><div id="mNewPermissionChoices" class="permission-matrix"></div></fieldset>
  <button class="btn orange" style="margin-top:14px" onclick="criarUsuario()">Cadastrar usuário</button><div id="mStatus" class="status">A conta e as permissões são criadas pelo serviço administrativo.</div></div>
- <div class="panel"><h2>Usuários cadastrados</h2><div style="overflow:auto"><table><thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Status</th><th>Telas liberadas</th><th>Ação</th></tr></thead><tbody id="listaUsuarios"></tbody></table></div></div>
+ <div class="panel"><h2>Usuários cadastrados</h2><div style="overflow:auto"><table><thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Status</th><th>Permissões por tela e ação</th><th>Salvar</th></tr></thead><tbody id="listaUsuarios"></tbody></table></div></div>
 </section>
 
 <section id="nova" class="page hidden"><div id="driverWizard" class="driver-only"><div id="driverProgress"></div><div id="driverProgressBar" aria-hidden="true"></div><h1 id="driverTitle"></h1><p id="driverHint"></p></div>
@@ -254,12 +255,17 @@ body.nav-screen{overflow:hidden!important}
 const SB_URL='https://gdlgceoliupjinkgunxe.supabase.co', SB_KEY='sb_publishable_CG8-Cflr7Wk0QyMJJyKwdw_GmYQ3FFn';
 const sb=supabase.createClient(SB_URL,SB_KEY);
 const fotoComprovante=document.getElementById("fotoComprovante");
-let perfil=null, coords=null, entregasCache=[], entregaEmBaixa=null, motoristasCache=[];
-const TELAS_RASTREAMENTO=[{id:'monitoramento',label:'Monitoramento de Rotas'},{id:'gdMonitor',label:'Torre de Controle'}];
-function telasPermitidas(){return Array.isArray(perfil?.telas_acesso)?perfil.telas_acesso.filter(x=>TELAS_RASTREAMENTO.some(t=>t.id===x)):[]}
-function temAcessoTela(id){if(perfil?.perfil==='admin')return true;if(id==='config')return false;if(perfil?.perfil==='motorista')return ['nova','entregas','rotaIntegrada'].includes(id);return perfil?.perfil==='rastreamento'&&telasPermitidas().includes(id)}
-function primeiraTelaRastreamento(){return TELAS_RASTREAMENTO.find(t=>temAcessoTela(t.id))?.id||null}
-function atualizarCamposPerfil(){const rastreamento=mPerfil.value==='rastreamento';mScreenPermissions.classList.toggle('hidden',!rastreamento);mPlacaField.classList.toggle('hidden',rastreamento);if(!rastreamento)document.querySelectorAll('[data-screen-choice]').forEach(x=>x.checked=false)}
+let perfil=null, coords=null, entregasCache=[], entregaEmBaixa=null, motoristasCache=[], permissionCodes=new Set(), permissionCatalog=[];
+function permissionForScreen(id){return permissionCodes.has(id+'.view')}
+function temAcessoTela(id){return permissionForScreen(id)}
+function exigirPermissao(code){if(!permissionCodes.has(code))throw new Error('Acesso não autorizado. Permissão necessária: '+code)}
+function temAlgumaPermissao(...codes){return codes.some(code=>permissionCodes.has(code))}
+function primeiraTelaRastreamento(){return permissionCatalog.find(x=>permissionForScreen(x.screen_code))?.screen_code||null}
+function atualizarCamposPerfil(){const rastreamento=mPerfil.value==='rastreamento';mPlacaField.classList.toggle('hidden',rastreamento)}
+function permissionLabel(screen){return permissionCatalog.find(x=>x.screen_code===screen)?.screen_label||screen}
+function renderPermissionMatrix(container, selected, prefix){if(!container)return;const codes=new Set(selected||[]), screens=[...new Set(permissionCatalog.map(x=>x.screen_code))];container.innerHTML=screens.map(screen=>{const items=permissionCatalog.filter(x=>x.screen_code===screen);return `<fieldset class="permission-screen"><legend>${esc(permissionLabel(screen))}</legend><div class="permission-tools"><button type="button" class="btn ghost" data-permission-all="${esc(screen)}" data-prefix="${prefix}">Liberar tudo</button><button type="button" class="btn ghost" data-permission-none="${esc(screen)}" data-prefix="${prefix}">Bloquear tudo</button></div><div class="permission-actions">${items.map(item=>`<label><input type="checkbox" data-permission-code="${esc(item.permission_code)}" ${codes.has(item.permission_code)?'checked':''}> ${esc(item.action_label)}</label>`).join('')}</div></fieldset>`}).join('');if(!container.dataset.permissionBound){container.dataset.permissionBound='1';container.addEventListener('click',event=>{const all=event.target.closest('[data-permission-all]'),none=event.target.closest('[data-permission-none]');if(!all&&!none)return;const screen=(all||none).dataset.permissionAll||(all||none).dataset.permissionNone;container.querySelectorAll(`[data-permission-code^="${CSS.escape(screen)}."]`).forEach(input=>input.checked=!!all)})}}
+function readPermissionChoices(container){return [...(container?.querySelectorAll('[data-permission-code]:checked')||[])].map(x=>x.dataset.permissionCode)}
+async function loadPermissionCatalog(){const {data,error}=await sb.from('global_driver_permission_catalog').select('permission_code,screen_code,screen_label,action_code,action_label,sort_order').eq('enabled',true).order('sort_order');if(error)throw error;permissionCatalog=data||[];renderPermissionMatrix(document.getElementById('mNewPermissionChoices'),[], 'new')}
 
 async function entrar(){
  let e=loginEmail.value.trim(),p=loginSenha.value;
@@ -269,42 +275,56 @@ async function entrar(){
  await iniciar(data.user);
 }
 async function iniciar(user){
- let {data,error}=await sb.from('global_entrega_usuarios').select('*').eq('user_id',user.id).single();
+ let {data,error}=await sb.from('global_entrega_usuarios').select('user_id,nome,email,perfil,ativo,placa,telas_acesso').eq('user_id',user.id).single();
  if(error||!data){loginStatus.textContent='Usuário autenticado, mas sem perfil cadastrado.';await sb.auth.signOut();return}
  if(data.ativo===false){loginStatus.textContent='Usuário inativo.';await sb.auth.signOut();return}
+ try{await loadPermissionCatalog();const grants=await sb.from('global_driver_user_permissions').select('permission_code').eq('user_id',user.id);if(grants.error)throw grants.error;const enabledCodes=new Set(permissionCatalog.map(x=>x.permission_code));permissionCodes=new Set((grants.data||[]).map(x=>String(x.permission_code)).filter(code=>enabledCodes.has(code)))}catch(e){loginStatus.textContent='Não foi possível carregar as permissões. Acesso bloqueado por segurança.';await sb.auth.signOut();return}
  perfil=data;
- if(data.perfil==='rastreamento'&&!primeiraTelaRastreamento()){perfil=null;loginStatus.textContent='Nenhuma tela de rastreamento está liberada para esta conta. Fale com o administrador.';await sb.auth.signOut();return}
+ if(!permissionCatalog.some(x=>permissionForScreen(x.screen_code))){perfil=null;loginStatus.textContent='Nenhuma tela está liberada para esta conta. Fale com o administrador.';await sb.auth.signOut();return}
  document.body.classList.toggle('driver-mode',data.perfil==='motorista');login.classList.add('hidden');app.classList.remove('hidden');
- nomeTopo.textContent=data.nome||user.email;perfilTopo.textContent=(data.perfil||'motorista').toUpperCase();
+ nomeTopo.textContent=data.nome||user.email;perfilTopo.textContent=(data.perfil||'').toUpperCase();
+ const canManageUsers=data.perfil==='admin'&&permissionCodes.has('motoristas.manage_permissions');document.getElementById('userCreationPanel')?.classList.toggle('hidden',!(canManageUsers&&permissionCodes.has('motoristas.create')));
  window.GlobalDriverManifestos?.onProfileLoaded?.();
- document.querySelectorAll('.adm').forEach(x=>{if(!x.dataset.screen)x.classList.toggle('hidden',data.perfil!=='admin')});
  document.querySelectorAll('#app [data-screen]').forEach(x=>x.classList.toggle('hidden',!temAcessoTela(x.dataset.screen)));
- if(data.perfil==='admin'){show('dashboard');await carregarTudo()}
- else if(data.perfil==='motorista'){show('entregas');await carregarEntregas()}
- else show(primeiraTelaRastreamento());
+ document.getElementById('navAtivar')?.classList.toggle('hidden',!permissionCodes.has('rotaIntegrada.pause'));
+ document.getElementById('gdNavMessages')?.classList.toggle('hidden',!permissionCodes.has('rotaIntegrada.read_messages'));
+ document.querySelectorAll('#navMenu [onclick^="menuNavAcao("]').forEach(button=>{const action=button.getAttribute('onclick').match(/menuNavAcao\('([^']+)'\)/)?.[1],code=action==='failure'?'rotaIntegrada.delivery_attempt':(['waze','google_maps'].includes(action)?'rotaIntegrada.navigate':action==='reorder'?'rotaIntegrada.reorder':null);if(code)button.hidden=!permissionCodes.has(code)});
+ document.querySelectorAll('#config button').forEach(button=>button.hidden=!permissionCodes.has('config.test_integrations'));
+ document.querySelector('#config a[href*="supabase.com/dashboard"]')?.classList.toggle('hidden',!(data.perfil==='admin'&&permissionCodes.has('config.edit')));
+ const first=permissionCatalog.find(x=>permissionForScreen(x.screen_code))?.screen_code;
+ if(first==='dashboard') {show('dashboard');if(temAcessoTela('entregas'))await carregarEntregas();if(temAcessoTela('motoristas'))await carregarUsuarios()}
+ else if(temAcessoTela('entregas')){show('entregas');await carregarEntregas()}
+ else if(first)show(first);
 }
 async function sair(){await sb.auth.signOut();location.reload()}
 function show(id,btn){if(!temAcessoTela(id))return false;const page=document.getElementById(id);if(!page)return false;clearInterval(monTimer);if(id==='monitoramento'){setTimeout(atualizarMonitor,100);monTimer=setInterval(atualizarMonitor,30000)}document.querySelectorAll('.page').forEach(x=>x.classList.add('hidden'));page.classList.remove('hidden');document.querySelectorAll('.navbtn').forEach(x=>x.classList.remove('active'));if(btn)btn.classList.add('active');if(id!=='rotaIntegrada'&&rotaAtual){pararGPS();rotaAtual=null}if(id==='entregas')carregarEntregas();if(id==='motoristas')carregarUsuarios();if(id==='nova'&&(perfil?.perfil==='admin'||!entregaEmBaixa))prepararNovaEntrega();return true;}
 async function carregarTudo(){await Promise.all([carregarEntregas(),carregarUsuarios()]);}
 async function carregarUsuarios(){
- if(perfil?.perfil!=='admin')return;
- let {data,error}=await sb.from('global_entrega_usuarios').select('user_id,nome,email,perfil,ativo,placa,telas_acesso').order('nome');
- if(error){mStatus.textContent='Não foi possível carregar os usuários: '+error.message;return}
- motoristasCache=(data||[]).filter(x=>x.perfil==='motorista'&&x.ativo);const sel=document.getElementById('motoristaSelecionado');sel.innerHTML='<option value="">Selecione o motorista</option>'+motoristasCache.map(x=>`<option value="${esc(x.user_id)}">${esc(x.nome||x.email)}</option>`).join('');
- listaUsuarios.innerHTML=(data||[]).map(x=>{const screens=Array.isArray(x.telas_acesso)?x.telas_acesso:[];const labels=x.perfil==='rastreamento'?TELAS_RASTREAMENTO.map(t=>`<label style="display:block;white-space:nowrap"><input type="checkbox" data-screen-access="${t.id}" style="width:auto" ${screens.includes(t.id)?'checked':''}> ${esc(t.label)}</label>`).join(''):'—';const action=x.perfil==='rastreamento'?'<button type="button" class="btn ghost" data-save-user-access>Salvar acessos</button><small class="status" data-access-status></small>':'—';return `<tr data-user-id="${esc(x.user_id)}"><td>${esc(x.nome||'')}</td><td>${esc(x.email||'')}</td><td>${x.perfil==='rastreamento'?'Rastreamento':esc(x.perfil)}</td><td><span class="badge ${x.ativo?'ok':'off'}">${x.ativo?'Ativo':'Inativo'}</span></td><td>${labels}</td><td>${action}</td></tr>`}).join('');
- kMot.textContent=(data||[]).filter(x=>x.perfil==='motorista'&&x.ativo).length;
- if(!listaUsuarios.dataset.accessHandler){listaUsuarios.dataset.accessHandler='1';listaUsuarios.addEventListener('click',async event=>{const button=event.target.closest('[data-save-user-access]');if(!button)return;const row=button.closest('tr'),status=row.querySelector('[data-access-status]'),screens=[...row.querySelectorAll('[data-screen-access]:checked')].map(x=>x.dataset.screenAccess);button.disabled=true;status.textContent='Salvando...';try{const {data:result,error:saveError}=await sb.functions.invoke('admin-create-user',{body:{action:'update_screens',user_id:row.dataset.userId,telas_acesso:screens}});if(saveError||result?.error)throw saveError||new Error(result.error);status.textContent='Acessos atualizados.';await carregarUsuarios()}catch(e){status.textContent='Falha: '+e.message;button.disabled=false}})}
+ if(!temAcessoTela('motoristas'))return;
+ const isAdmin=perfil?.perfil==='admin'&&permissionCodes.has('motoristas.manage_permissions');
+ let data,error;
+ if(isAdmin){({data,error}=await sb.from('global_entrega_usuarios').select('user_id,nome,email,perfil,ativo,placa').order('nome'))}
+ else {data=[];const pageSize=200;for(let offset=0;;offset+=pageSize){const page=await sb.rpc('global_driver_list_users_limited',{p_limit:pageSize,p_offset:offset});if(page.error){error=page.error;break}const rows=page.data||[];data.push(...rows);if(rows.length<pageSize)break}}
+ if(error){const status=document.getElementById('mStatus');if(status)status.textContent='Não foi possível carregar os usuários: '+error.message;return}
+ if(isAdmin){const ids=(data||[]).map(x=>x.user_id);let grants=[];if(ids.length){const result=await sb.from('global_driver_user_permissions').select('user_id,permission_code').in('user_id',ids);if(result.error){mStatus.textContent='Não foi possível carregar permissões: '+result.error.message;return}grants=result.data||[]}
+ const byUser=new Map();for(const g of grants){if(!byUser.has(g.user_id))byUser.set(g.user_id,[]);byUser.get(g.user_id).push(g.permission_code)}
+ motoristasCache=(data||[]).filter(x=>x.perfil==='motorista'&&x.ativo);const sel=document.getElementById('motoristaSelecionado');if(sel)sel.innerHTML='<option value="">Selecione o motorista</option>'+motoristasCache.map(x=>`<option value="${esc(x.user_id)}">${esc(x.nome||x.email)}</option>`).join('');
+ listaUsuarios.innerHTML=(data||[]).map(x=>`<tr data-user-id="${esc(x.user_id)}"><td>${esc(x.nome||'')}</td><td>${esc(x.email||'')}</td><td>${esc(x.perfil)}</td><td><span class="badge ${x.ativo?'ok':'off'}">${x.ativo?'Ativo':'Inativo'}</span></td><td><div class="permission-matrix user-permissions" data-user-permissions="${esc(x.user_id)}"></div></td><td><button type="button" class="btn ghost" data-save-user-access>Salvar permissões</button><small class="status" data-access-status></small></td></tr>`).join('');
+ (data||[]).forEach(x=>renderPermissionMatrix(listaUsuarios.querySelector(`[data-user-permissions="${CSS.escape(x.user_id)}"]`),byUser.get(x.user_id)||[],x.user_id));
+ if(!listaUsuarios.dataset.accessHandler){listaUsuarios.dataset.accessHandler='1';listaUsuarios.addEventListener('click',async event=>{const button=event.target.closest('[data-save-user-access]');if(!button)return;const row=button.closest('tr'),status=row.querySelector('[data-access-status]'),codes=readPermissionChoices(row.querySelector('[data-user-permissions]'));button.disabled=true;status.textContent='Salvando...';try{const {data:result,error:saveError}=await sb.functions.invoke('admin-create-user',{body:{action:'update_permissions',user_id:row.dataset.userId,permission_codes:codes}});if(saveError||result?.error)throw saveError||new Error(result.error);status.textContent='Permissões atualizadas.';await carregarUsuarios()}catch(e){status.textContent='Falha: '+e.message;button.disabled=false}})}
+ } else {listaUsuarios.innerHTML=(data||[]).map(x=>`<tr><td>${esc(x.nome||'')}</td><td>—</td><td>${esc(x.perfil||'')}</td><td>${x.ativo?'Ativo':'Inativo'}</td><td>Visualização limitada</td><td>Sem gestão</td></tr>`).join('')}
+ const k=document.getElementById('kMot');if(k)k.textContent=(data||[]).filter(x=>x.perfil==='motorista'&&x.ativo).length;
 }
 async function criarUsuario(){
- const chosenPerfil=mPerfil.value,screens=[...document.querySelectorAll('[data-screen-choice]:checked')].map(x=>x.dataset.screenChoice);
+ if(perfil?.perfil!=='admin'||!permissionCodes.has('motoristas.create')||!permissionCodes.has('motoristas.manage_permissions')){mStatus.textContent='Acesso não autorizado para cadastrar contas.';return}
+ const chosenPerfil=mPerfil.value,codes=readPermissionChoices(document.getElementById('mNewPermissionChoices'));
  if(!mNome.value.trim()||!mEmail.value.trim()||!mSenha.value){mStatus.textContent='Preencha nome, e-mail e senha inicial.';return}
  if(mSenha.value.length<8){mStatus.textContent='A senha inicial deve ter pelo menos 8 caracteres.';return}
- if(chosenPerfil==='rastreamento'&&!screens.length){mStatus.textContent='Libere ao menos uma tela para o usuário de rastreamento.';return}
  mStatus.textContent='Criando usuário...';
- try{const {data,error}=await sb.functions.invoke('admin-create-user',{body:{nome:mNome.value,email:mEmail.value,password:mSenha.value,placa:chosenPerfil==='motorista'?mPlaca.value:'',perfil:chosenPerfil,telas_acesso:chosenPerfil==='rastreamento'?screens:[]}});if(error||data?.error)throw error||new Error(data.error);mStatus.textContent=chosenPerfil==='motorista'?'Motorista cadastrado com sucesso.':'Usuário de rastreamento cadastrado com sucesso.';mNome.value=mEmail.value=mSenha.value=mPlaca.value='';mPerfil.value='motorista';atualizarCamposPerfil();await carregarUsuarios()}catch(e){mStatus.textContent='Não foi possível cadastrar: '+e.message}
+ try{const {data,error}=await sb.functions.invoke('admin-create-user',{body:{nome:mNome.value,email:mEmail.value,password:mSenha.value,placa:chosenPerfil==='motorista'?mPlaca.value:'',perfil:chosenPerfil,permission_codes:codes}});if(error||data?.error)throw error||new Error(data.error);mStatus.textContent='Usuário cadastrado. Nenhuma permissão além das selecionadas foi concedida.';mNome.value=mEmail.value=mSenha.value=mPlaca.value='';mPerfil.value='motorista';renderPermissionMatrix(document.getElementById('mNewPermissionChoices'),[],'new');atualizarCamposPerfil();await carregarUsuarios()}catch(e){mStatus.textContent='Não foi possível cadastrar: '+e.message}
 }
-async function criarMotorista(){return criarUsuario()}
 async function verificarGoogle(test){
+ if(!permissionCodes.has('config.test_integrations')){document.getElementById('googleStatus').textContent='Permissão para testar integrações não concedida.';return}
  const el=document.getElementById('googleStatus');el.textContent=test?'Testando Google Geocoding...':'Verificando credencial...';
  try{const {data,error}=await sb.functions.invoke('global-google-status',{body:{test:!!test}});if(error)throw error;
  el.textContent=!data.configured?'Credencial não cadastrada no Supabase.':!test?'Credencial cadastrada no Supabase (autorização ainda não testada).':data.ok?'Conexão Google Geocoding autorizada.':'Credencial cadastrada, mas Google recusou a consulta: '+[data.status,data.detail].filter(Boolean).join(' — ');
@@ -426,6 +446,7 @@ function prepararNovaEntrega(){
 }
 async function iniciarBaixa(id){
  if(perfil?.perfil!=='motorista')return;
+ if(!permissionCodes.has('entregas.complete')||!permissionCodes.has('entregas.upload_proof')){alert('Seu usuário não está autorizado a concluir entregas e enviar evidências.');return}
  const x=entregasCache.find(e=>e.id===id&&e.motorista_id===perfil.user_id&&e.status!=='entregue');
  if(!x){alert('Entrega indisponível para este motorista.');return}
  entregaEmBaixa=x;show('nova');
@@ -433,7 +454,7 @@ async function iniciarBaixa(id){
  document.querySelectorAll('.baixa-only').forEach(el=>el.classList.remove('hidden'));
  document.getElementById('finalizacaoTitulo').textContent='4. Confirmação';
  document.getElementById('salvarBtn').textContent='Finalizar e salvar entrega';
- document.getElementById('gdTripFailureProof')?.classList.toggle('hidden',!window.GlobalDriverManifestos?.isCurrentManifestDelivery?.(id));
+ document.getElementById('gdTripFailureProof')?.classList.toggle('hidden',!window.GlobalDriverManifestos?.isCurrentManifestDelivery?.(id)||!permissionCodes.has('rotaIntegrada.delivery_attempt'));
  document.getElementById('aceite').closest('label').classList.remove('hidden');
  nf.value=x.numero_nf||'';serie.value=x.serie||'';chave.value=x.chave_acesso||'';
  dest.value=nomeDestinatario(x.destinatario);cidade.value=x.cidade||'';uf.value=x.uf||'';enderecoEntrega.value=x.endereco_entrega||'';document.getElementById('mapaNaBaixa').classList.toggle('hidden',!x.endereco_entrega);
@@ -446,6 +467,7 @@ async function salvarEntrega(){
  const admin=perfil?.perfil==='admin';
  try{
   if(admin){
+   exigirPermissao('nova.create');exigirPermissao('nova.import_pdf');
    if(!nf.value.trim()||!dest.value.trim()||!motoristaSelecionado.value||!pdf.files[0]||!enderecoEntrega.value.trim()||!cidade.value.trim()||!uf.value.trim())throw Error('Informe NF, destinatário, PDF, motorista e endereço completo (incluindo cidade e UF).');
    const motorista=motoristasCache.find(x=>x.user_id===motoristaSelecionado.value);
    if(!motorista)throw Error('Motorista inválido ou inativo.');
@@ -458,6 +480,7 @@ async function salvarEntrega(){
    [nf,serie,chave,dest,cidade,uf,enderecoEntrega,pdf].forEach(el=>el.value='');
    await carregarEntregas();show('entregas');return;
   }
+  exigirPermissao('entregas.complete');exigirPermissao('entregas.upload_proof');
   if(!entregaEmBaixa)throw Error('Selecione uma entrega pendente em Minhas Entregas.');
   if(!recNome.value.trim())throw Error('Informe o nome do recebedor.');
   if(!foto.files[0]){driverStep(1);throw Error('Tire uma foto do local da entrega.');}if(!fotoComprovante.files[0]){driverStep(2);throw Error('Anexe uma foto do comprovante da entrega.');}
@@ -494,9 +517,9 @@ async function carregarEntregas(){
   recentes.innerHTML=entregasCache.slice(0,8).map(row).join('');
  }
 }
-function proofButton(x){if(!(x.status==='entregue'||x.confirmado))return 'Aguardando baixa';return `<button type="button" class="comprov-btn" onclick="abrirComprovante('${esc(x.id)}')">Ver evidências</button>${perfil?.perfil==='admin'&&x.foto_comprovante_path?` <button type="button" class="comprov-btn" style="background:#f58220;color:white;margin-top:5px" onclick="baixarComprovante('${esc(x.id)}')">Baixar comprovante</button>`:''}${perfil?.perfil==='admin'?` <button type="button" class="comprov-btn" style="background:#991b1b;color:white;margin-top:5px" onclick="limparBaixa('${esc(x.id)}')">Limpar baixa</button>`:''}`}
+function proofButton(x){if(!(x.status==='entregue'||x.confirmado))return 'Aguardando baixa';if(!permissionCodes.has('entregas.view_proof'))return 'Evidência indisponível';return `<button type="button" class="comprov-btn" onclick="abrirComprovante('${esc(x.id)}')">Ver evidências</button>${perfil?.perfil==='admin'&&permissionCodes.has('entregas.export')&&x.foto_comprovante_path?` <button type="button" class="comprov-btn" style="background:#f58220;color:white;margin-top:5px" onclick="baixarComprovante('${esc(x.id)}')">Baixar comprovante</button>`:''}${perfil?.perfil==='admin'&&permissionCodes.has('entregas.delete')?` <button type="button" class="comprov-btn" style="background:#991b1b;color:white;margin-top:5px" onclick="limparBaixa('${esc(x.id)}')">Limpar baixa</button>`:''}`}
 async function limparBaixa(id){
- if(perfil?.perfil!=='admin')return;
+ if(perfil?.perfil!=='admin'||!permissionCodes.has('entregas.delete'))return;
  const x=entregasCache.find(e=>String(e.id)===String(id));if(!x)return;
  const ok=prompt('ATENÇÃO: esta ação apagará definitivamente a foto do local, o comprovante, eventual assinatura histórica, recebedor, data/hora e GPS da NF '+x.numero_nf+'. A nota e o motorista serão mantidos.\n\nDigite LIMPAR para confirmar:');
  if(ok!=='LIMPAR')return;
@@ -516,9 +539,9 @@ function navTexto(id,t){const el=document.getElementById(id);if(!el)return;if(id
 function falarNav(t){if(!navVoz||!window.speechSynthesis)return;try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='pt-BR';speechSynthesis.speak(u)}catch(_){}}
 function interacaoParado(){if(Number.isFinite(navSpeedKmh)){if(navSpeedKmh>5){alert('Por segurança, faça esta interação somente após estacionar em local seguro.');return false}return true}return confirm('Interaja somente com o veículo parado em local seguro. Confirma que está estacionado?')}
 function alternarVoz(){if(!interacaoParado())return;navVoz=!navVoz;navTexto('navVoz',navVoz?'Desativar avisos por voz':'Ativar avisos por voz');if(navVoz)falarNav('Orientação por voz ativada');else if(window.speechSynthesis)speechSynthesis.cancel()}
-function ativarNav(){if(!interacaoParado())return;navAtiva=!navAtiva;monUltimo=0;navTexto('navAtivar',navAtiva?'Pausar navegação':'Retomar navegação');if(navAtiva&&navPos){mapaLeaflet.setView(navPos,17);atualizarNav(navPos)}else if(!navAtiva)falarNav('Navegação pausada')}
+function ativarNav(){if(!permissionCodes.has('rotaIntegrada.pause')){alert('Permissão para pausar ou retomar navegação não concedida.');return}if(!interacaoParado())return;navAtiva=!navAtiva;monUltimo=0;navTexto('navAtivar',navAtiva?'Pausar navegação':'Retomar navegação');if(navAtiva&&navPos){mapaLeaflet.setView(navPos,17);atualizarNav(navPos)}else if(!navAtiva)falarNav('Navegação pausada')}
 function alternarMenuNav(){if(!interacaoParado())return;const m=document.getElementById('navMenu'),b=document.getElementById('navMenuToggle');m.hidden=!m.hidden;b.setAttribute('aria-expanded',String(!m.hidden))}
-function menuNavAcao(acao){if(!interacaoParado())return;document.getElementById('navMenu').hidden=true;document.getElementById('navMenuToggle').setAttribute('aria-expanded','false');if(acao==='failure'){const b=document.getElementById('gdTripFailure');if(b)b.click();else alert('O registro de tentativa sem entrega está disponível nas paradas de manifesto.')}else if(acao==='waze'||acao==='google_maps')abrirNavegadorExterno(acao);else if(acao==='deliveries')fecharRota();else if(acao==='fullscreen')telaNav(false);else if(acao==='reorder'){const b=document.querySelector('[data-gd-driver-reorder]');if(b)b.click();else alert('Alteração de sequência disponível somente para viagens de manifesto.')}}
+function menuNavAcao(acao){const required=acao==='failure'?'rotaIntegrada.delivery_attempt':(['waze','google_maps'].includes(acao)?'rotaIntegrada.navigate':acao==='reorder'?'rotaIntegrada.reorder':null);if(required&&!permissionCodes.has(required)){alert('Ação não autorizada: '+required);return}if(!interacaoParado())return;document.getElementById('navMenu').hidden=true;document.getElementById('navMenuToggle').setAttribute('aria-expanded','false');if(acao==='failure'){const b=document.getElementById('gdTripFailure');if(b)b.click();else alert('O registro de tentativa sem entrega está disponível nas paradas de manifesto.')}else if(acao==='waze'||acao==='google_maps')abrirNavegadorExterno(acao);else if(acao==='deliveries')fecharRota();else if(acao==='fullscreen')telaNav(false);else if(acao==='reorder'){const b=document.querySelector('[data-gd-driver-reorder]');if(b)b.click();else alert('Alteração de sequência disponível somente para viagens de manifesto.')}}
 function consultarObservacoesNav(){if(!interacaoParado())return;const n=document.getElementById('gdTripRouteNotes');const text=(n?.innerText||'').trim();alert(text||'Não há observações operacionais adicionais registradas para esta rota.')}
 function horarioCurto(date){return date.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}
 function definirMetrica(id,value){const el=document.getElementById(id);if(el)el.textContent=value}
@@ -540,7 +563,7 @@ function selecionarMonitor(id){monId=id;desenharMonitor()}
 function desenharMonitor(){const e=monRows.find(x=>x.id===monId),p=e?.pos;const d=document.getElementById('monDetalhe');if(!window.L){d.textContent='Mapa indisponível';return}if(!monMap){monMap=L.map('monMapa').setView([-23.45,-46.6],9);L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(monMap);monLayer=L.layerGroup().addTo(monMap)}monLayer.clearLayers();monMap.invalidateSize();if(!p){d.textContent=e?'NF '+e.numero_nf+' — aguardando localização do motorista':'Nenhuma rota selecionada';return}d.textContent='NF '+e.numero_nf+' • Último GPS: '+new Date(p.atualizado_em).toLocaleString('pt-BR')+(p.restante_km!=null?' • '+Number(p.restante_km).toFixed(1)+' km restantes':'')+(p.chegada?' • Chegada estimada (jornada simulada): '+new Date(p.chegada).toLocaleString('pt-BR'):'');const pos=[p.latitude,p.longitude];L.circleMarker(pos,{radius:10,color:'#1769ff',fillOpacity:1}).addTo(monLayer).bindPopup('Última posição do motorista');if(p.destino_lat!=null&&p.destino_lng!=null){const dest=[p.destino_lat,p.destino_lng];L.marker(dest).addTo(monLayer).bindPopup('Destino');monMap.fitBounds([pos,dest],{padding:[30,30],maxZoom:15})}else monMap.setView(pos,15)}
 function pararGPS(){monUltimo=0;monMetrics=null;navToken++;navOcupado=false;navAtiva=false;navVoz=false;navDados=null;navPos=null;navDestino=null;navSpeedKmh=null;navFalado='';if(window.speechSynthesis)speechSynthesis.cancel();telaNav(false);navTexto('navAtivar','Retomar navegação');navTexto('navVoz','Ativar avisos por voz');navTexto('navInstrucao','Aguardando GPS e trajeto');navTexto('navTurnDistance','—');navTexto('navStreet','Aguardando nome da via');definirMetrica('navEta','—');definirMetrica('navTime','—');definirMetrica('navRemaining','—');if(gpsWatch!==null&&navigator.geolocation){navigator.geolocation.clearWatch(gpsWatch);gpsWatch=null}}
 function fecharRota(){pararGPS();rotaAtual=null;show('entregas')}
-function baixarEntregaDaRota(){if(!rotaAtual)return;if(Number.isFinite(navSpeedKmh)&&navSpeedKmh>5){alert('Por segurança, pare em local seguro antes de confirmar a chegada.');return}if(!confirm('Você chegou ao destino e está estacionado em segurança?'))return;const id=rotaAtual.id;pararGPS();rotaAtual=null;iniciarBaixa(id)}
+function baixarEntregaDaRota(){if(!permissionCodes.has('rotaIntegrada.complete')||!permissionCodes.has('entregas.complete')||!permissionCodes.has('entregas.upload_proof')){alert('Permissão para concluir a parada e anexar evidências não concedida.');return}if(!rotaAtual)return;if(Number.isFinite(navSpeedKmh)&&navSpeedKmh>5){alert('Por segurança, pare em local seguro antes de confirmar a chegada.');return}if(!confirm('Você chegou ao destino e está estacionado em segurança?'))return;const id=rotaAtual.id;pararGPS();rotaAtual=null;iniciarBaixa(id)}
 function abrirNavegadorExterno(provider='google_maps'){
  if(!rotaAtual)return;
  const destino=[rotaAtual.endereco_entrega,rotaAtual.cidade,rotaAtual.uf,'Brasil'].filter(Boolean).join(', ');
@@ -549,6 +572,7 @@ function abrirNavegadorExterno(provider='google_maps'){
  window.open(url,'_blank','noopener,noreferrer');
 }
 async function abrirRotaEntrega(id){
+ if(!permissionCodes.has('rotaIntegrada.view')||!permissionCodes.has('rotaIntegrada.navigate')){alert('Permissão para visualizar ou iniciar a navegação não concedida.');return}
  const x=entregasCache.find(e=>String(e.id)===String(id));
  if(!x||perfil?.perfil!=='motorista'||x.motorista_id!==perfil.user_id||statusEntrega(x)==='entregue')return;
  if(!x.endereco_entrega){alert('Endereço não cadastrado. Solicite ao administrador.');return}
@@ -592,10 +616,10 @@ async function abrirRotaEntrega(id){
   },e=>mensagemRota('GPS não disponível: '+e.message+'. Você pode abrir o Google Maps.'),{enableHighAccuracy:true,maximumAge:10000,timeout:20000});
  }catch(e){mensagemRota('Não foi possível localizar o destino no mapa integrado. '+e.message+'. Use Google Maps.')}
 }
-function botaoMapa(x){return x.endereco_entrega?` <button type="button" class="btn darkbtn" onclick="abrirRotaEntrega('${esc(x.id)}')">📍 Iniciar rota</button>`:''}
+function botaoMapa(x){return x.endereco_entrega&&permissionCodes.has('rotaIntegrada.navigate')?` <button type="button" class="btn darkbtn" onclick="abrirRotaEntrega('${esc(x.id)}')">📍 Iniciar rota</button>`:''}
 function statusAcao(x){
  const st=statusEntrega(x);
- return `<span class="badge ${st==='entregue'?'ok':'off'}">${esc(st)}</span>`+(perfil?.perfil==='motorista'&&st!=='entregue'?` <button class="btn orange" onclick="iniciarBaixa('${esc(x.id)}')">Realizar baixa</button>${botaoMapa(x)}`:'');
+ return `<span class="badge ${st==='entregue'?'ok':'off'}">${esc(st)}</span>`+(perfil?.perfil==='motorista'&&st!=='entregue'&&permissionCodes.has('entregas.complete')&&permissionCodes.has('entregas.upload_proof')?` <button class="btn orange" onclick="iniciarBaixa('${esc(x.id)}')">Realizar baixa</button>`:'')+(perfil?.perfil==='motorista'&&st!=='entregue'?botaoMapa(x):'');
 }
 function row(x){return `<tr><td>${esc(x.numero_nf)}</td><td>${esc(nomeDestinatario(x.destinatario))}</td><td>${esc(x.motorista_nome||'')}</td><td>${esc(String(x.entregue_em||x.created_at||'').slice(0,10))}</td><td>${statusAcao(x)}</td><td>${proofButton(x)}</td></tr>`}
 let driverStage=0;
@@ -625,19 +649,20 @@ async function carregarEvidencia(boxId,downloadId,path,label,alt,x){
  box.className='proof-empty';box.textContent=path?'Carregando...':'Não registrada.';link.hidden=true;link.removeAttribute('href');
  if(!path)return;
  const filename=evidenceFilename(label,x,path);
- const [viewUrl,downloadUrl]=await Promise.all([signedUrl(path),perfil?.perfil==='admin'?signedDownloadUrl(path,filename):Promise.resolve(null)]);
+ const [viewUrl,downloadUrl]=await Promise.all([signedUrl(path),perfil?.perfil==='admin'&&permissionCodes.has('entregas.export')?signedDownloadUrl(path,filename):Promise.resolve(null)]);
  if(viewUrl)box.innerHTML=`<img class="proof-img" src="${esc(viewUrl)}" alt="${esc(alt)}">`;
  else box.textContent='Não foi possível abrir a imagem. Verifique o acesso ao Storage.';
  if(downloadUrl&&perfil?.perfil==='admin'){link.href=downloadUrl;link.download=filename;link.hidden=false;}
 }
 async function baixarComprovante(id){
- if(perfil?.perfil!=='admin')return;
+ if(perfil?.perfil!=='admin'||!permissionCodes.has('entregas.view_proof')||!permissionCodes.has('entregas.export'))return;
  const x=entregasCache.find(e=>String(e.id)===String(id));if(!x?.foto_comprovante_path){alert('Foto do comprovante não registrada.');return}
  const filename=evidenceFilename('comprovante',x,x.foto_comprovante_path),url=await signedDownloadUrl(x.foto_comprovante_path,filename);
  if(!url){alert('Não foi possível gerar o download do comprovante.');return}
  window.location.assign(url);
 }
 async function abrirComprovante(id){
+ if(!permissionCodes.has('entregas.view_proof')){alert('Acesso aos comprovantes não autorizado.');return}
  const x=entregasCache.find(e=>String(e.id)===String(id));if(!x)return;
  const modal=document.getElementById('proofModal'),info=document.getElementById('proofInfo');
  info.innerHTML=`<div><small>NF</small><b>${esc(x.numero_nf||'-')}</b></div><div><small>Motorista</small><b>${esc(x.motorista_nome||'-')}</b></div><div><small>Recebedor</small><b>${esc(x.recebedor_nome||'-')}</b></div><div><small>Destinatário</small><b>${esc(nomeDestinatario(x.destinatario)||'-')}</b></div><div><small>Data/Hora</small><b>${esc(x.entregue_em?new Date(x.entregue_em).toLocaleString('pt-BR'):'-')}</b></div><div><small>Local</small><b>${esc([x.cidade,x.uf].filter(Boolean).join(' / ')||'-')}</b></div>`;
@@ -650,11 +675,11 @@ async function abrirComprovante(id){
 }
 function fecharComprovante(){document.getElementById('proofModal').classList.add('hidden');document.body.classList.remove('proof-open')}
 function esc(v=''){return String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
-window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get motoristas(){return motoristasCache},get entregas(){return entregasCache},get navigationActive(){return navAtiva},get session(){return sb.auth.getSession()},hasScreenAccess:temAcessoTela,show,carregarEntregas,carregarUsuarios};
+window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get motoristas(){return motoristasCache},get entregas(){return entregasCache},get navigationActive(){return navAtiva},get session(){return sb.auth.getSession()},hasPermission:(code)=>permissionCodes.has(code),hasScreenAccess:temAcessoTela,show,carregarEntregas,carregarUsuarios};
 (async()=>{let {data}=await sb.auth.getSession();if(data.session)await iniciar(data.session.user)})();
 </script>
-<script src="global-driver-core.js?v=ocr-fallback-20261215"></script>
-<script src="global-driver-manifests.js?v=ocr-fallback-20261215"></script>
+<script src="global-driver-core.js?v=permission-matrix-20261215"></script>
+<script src="global-driver-manifests.js?v=permission-matrix-20261215"></script>
 
 <script>
 (() => {

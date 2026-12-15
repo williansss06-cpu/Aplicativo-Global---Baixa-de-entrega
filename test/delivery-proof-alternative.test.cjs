@@ -67,7 +67,8 @@ test('migration adiciona a coluna e exige as duas fotos sem alterar USING ou dad
 test('admin pode baixar comprovante por URL assinada e consultar as três evidências, incluindo assinatura histórica', () => {
   assert.match(html, /id="downloadFotoComprovante"/);
   assert.match(html, /Baixar comprovante/);
-  assert.match(html, /perfil\?\.perfil==='admin'&&x\.foto_comprovante_path/);
+  assert.match(html, /perfil\?\.perfil!=='admin'\|\|!permissionCodes\.has\('entregas\.view_proof'\)\|\|!permissionCodes\.has\('entregas\.export'\)/);
+  assert.match(html, /permissionCodes\.has\('entregas\.export'\)\?signedDownloadUrl/);
   assert.match(html, /createSignedUrl\(path,3600,\{download:filename\}\)/);
   assert.match(html, /x\.foto_path/);
   assert.match(html, /x\.foto_comprovante_path/);
