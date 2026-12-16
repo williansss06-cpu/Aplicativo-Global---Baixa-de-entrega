@@ -255,7 +255,7 @@
     const tableEndIndex = sectionEnd >= 0 ? sectionEnd : lines.length;
     const starts = [];
     for (let i = headerIndex + 1; i < tableEndIndex; i++) {
-      const explicit = cellItems(lines[i], anchors, 'invoice').map((item) => item.text.match(/\b\d{4,12}\b/)?.[0]).find(Boolean);
+      const explicit = cellItems(lines[i], anchors, 'invoice').map((item) => item.text.match(/\b\d{1,12}\b/)?.[0]).find(Boolean);
       if (explicit && !starts.some((start) => start.invoice_number === explicit)) starts.push({ index: i, invoice_number: explicit });
     }
     if (!starts.length) return { invoices: [], freight_numbers: [], printed_totals: null };
@@ -269,7 +269,7 @@
       const address = clean(location ? location[3] : addressCell);
       const invoiceDate = cellText(lines, start.index, start.index, anchors, 'date');
       const freightNumber = cellText(lines, start.index, start.index, anchors, 'freight').replace(/^\/+/, '');
-      const numberFromCell = cellItems(lines[start.index], anchors, 'invoice').map((item) => item.text.match(/\b\d{4,12}\b/)?.[0]).find(Boolean) || start.invoice_number;
+      const numberFromCell = cellItems(lines[start.index], anchors, 'invoice').map((item) => item.text.match(/\b\d{1,12}\b/)?.[0]).find(Boolean) || start.invoice_number;
       return {
         invoice_number: numberFromCell,
         recipient,

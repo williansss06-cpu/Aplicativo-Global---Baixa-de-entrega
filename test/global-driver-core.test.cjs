@@ -264,6 +264,30 @@ test('extrai campos por coluna, separa cidade/endereço e confere os totais impr
   assert.equal(parsed.rules.find((rule) => rule.kind === 'appointment').association_status, 'unresolved');
 });
 
+test('manifesto 58528 captura as sete NFs, inclusive números curtos, e concilia os totais', () => {
+  const row = (y, values) => ({ y, text: values.map(([, text]) => text).join(' '), items: values.map(([x, text]) => ({ x, text })) });
+  const lines = [
+    row(428, [[15, 'Tipo'], [63.6, 'Número'], [153.5, 'Data'], [243.3, 'Local'], [374.3, 'Endereço'], [505.4, 'Notas Fiscais'], [578.7, 'Volumes'], [620.5, 'Peso real'], [693.8, 'Peso taxado'], [767.2, 'Valor NF']]),
+    row(415, [[15, 'Frete'], [63.6, '/482033'], [153.5, '15/12/2026'], [243.3, 'FISIA COMERCIO DE PRODUTOS ESPORTIVOS'], [374.3, 'São Paulo - SP AVENIDA BRIG FARIA LIMA, 2232'], [545, '1305967'], [606, '1'], [669.9, '1,00'], [739.5, '1,00'], [800.6, '495,00']]),
+    row(405, [[243.3, 'COMPLEMENTO'], [374.3, 'LOJA Y10 - JARDIM PAULISTANO']]),
+    row(373, [[15, 'Frete'], [63.6, '/482020'], [153.5, '15/12/2026'], [243.3, 'MARIANA BARRETO MENDES'], [374.3, 'São Paulo - SP RUA PROFESSOR JOSE MIZIARA, 61'], [548.8, '238915'], [609.9, '1'], [673.7, '1,00'], [747.2, '1,00'], [806.2, '17,25']]),
+    row(363, [[374.3, 'SANTA TERESINHA']]),
+    row(340, [[15, 'Frete'], [63.6, '/482027'], [153.5, '15/12/2026'], [243.3, 'MARIANA BARRETO MENDES'], [374.3, 'São Paulo - SP RUA PROFESSOR JOSE MIZIARA, 61'], [548.8, '238916'], [609.9, '1'], [673.7, '1,00'], [747.2, '6,52'], [806.2, '116,99']]),
+    row(330, [[374.3, 'SANTA TERESINHA']]),
+    row(307, [[15, 'Frete'], [63.6, '/482055'], [153.5, '15/12/2026'], [243.3, 'AGORA COMUNICACAO ESTRATEGICA E RELACOES'], [374.3, 'São Paulo - SP RUA BRUXELAS, 188 - CONJ 06 E 07'], [548.8, '238917'], [609.9, '2'], [673.7, '1,00'], [747.2, '9,20'], [806.2, '827,00']]),
+    row(274, [[15, 'Frete'], [63.6, '/482094'], [153.5, '15/12/2026'], [243.3, 'LETICIA STOCKER'], [374.3, 'Barueri - SP Rua Bonnard, 222 - Apto 601 - Alphaville Empresarial'], [560.4, '760'], [609.9, '1'], [673.7, '1,00'], [747.2, '1,00'], [806.2, '1,00']]),
+    row(241, [[15, 'Frete'], [63.6, '/482051'], [153.5, '15/12/2026'], [243.3, 'Aliene S. Santos'], [374.3, 'Santana de Parnaiba - SP Alameda Terras Altas, 35 - APTO 102A - Tambore'], [560.4, '753'], [609.9, '1'], [673.7, '1,00'], [747.2, '1,00'], [806.2, '1,00']]),
+    row(208, [[15, 'Frete'], [63.6, '/482071'], [153.5, '15/12/2026'], [243.3, 'TAISA GUIMARAES'], [374.3, 'Santana de Parnaiba - SP Alameda Chibaras, 316 - Residencial 10 - Alphaville'], [560.4, '759'], [609.9, '1'], [673.7, '1,00'], [747.2, '1,00'], [806.2, '1,00']]),
+    row(175, [[53, '7'], [606, '8'], [669.8, '7,00'], [739.4, '20,72'], [800.4, '1.459,24']]),
+    row(130, [[18, 'OBSERVACOES OPERACIONAIS:'], [427.5, 'OBSERVACOES FISCAIS:']]),
+  ];
+  const header = core.extractManifestHeader(lines);
+  assert.deepEqual(header.invoices.map((invoice) => invoice.invoice_number), ['1305967', '238915', '238916', '238917', '760', '753', '759']);
+  assert.equal(header.invoices.length, 7);
+  assert.equal(header.printed_totals.invoice_count, 7);
+  assert.equal(header.totals_match, true);
+});
+
 test('OCR de PDF escaneado extrai a NF como candidata e preserva observações para conferência', () => {
   const text = [
     'MUNDIAL LOGISTICA INTEGRADA LTDA MAN | FESTO',
