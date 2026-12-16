@@ -4,15 +4,26 @@ import "./global-driver-core.js";
 
 const CORE = (globalThis as any).GlobalDriverCore;
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
-const PROJECT_URL = Deno.env.get("SUPABASE_URL") || "https://gdlgceoliupjinkgunxe.supabase.co";
+const DRIVER_DEFAULT_CODES = [
+  "dashboard.view","entregas.view","entregas.complete","entregas.upload_proof","entregas.view_proof",
+  "manifestos.view","rotaIntegrada.view","rotaIntegrada.start","rotaIntegrada.pause","rotaIntegrada.complete",
+  "rotaIntegrada.reorder","rotaIntegrada.navigate","rotaIntegrada.delivery_attempt","rotaIntegrada.send_message",
+  "rotaIntegrada.read_messages","rotaIntegrada.track","rotaIntegrada.receive_notifications",
+];
+const PROJECT_URL = Deno.env.get("SUPABASE_URL") || "";
 const ALLOWED_ORIGINS = new Set([
   "https://williansss06-cpu.github.io",
+  "http://127.0.0.1:5500",
+  "http://localhost:4173",
+  "http://127.0.0.1:4173",
   "capacitor://localhost",
   "ionic://localhost",
   "https://localhost",
   "http://localhost",
   "http://localhost:5500",
   "http://127.0.0.1:5500",
+  "http://localhost:4173",
+  "http://127.0.0.1:4173",
 ]);
 
 function response(req: Request, body: unknown, status = 200) {
@@ -68,11 +79,15 @@ async function authenticate(req: Request, adminRequired = false) {
     .select("permission_code").eq("user_id", authData.user.id);
   if (grantsError) throw Object.assign(new Error("Matriz de permissões indisponível"), { status: 503 });
   const grantCodes = (grants || []).map((row: any) => String(row.permission_code));
-  const { data: enabledCatalog, error: catalogError } = await db.from("global_driver_permission_catalog")
-    .select("permission_code").eq("enabled", true).in("permission_code", grantCodes.length ? grantCodes : ["__none__"]);
+  const requestedCodes = profile.perfil === "admin" ? null : profile.perfil === "motorista" ? DRIVER_DEFAULT_CODES : grantCodes;
+  let catalogQuery = db.from("global_driver_permission_catalog").select("permission_code").eq("enabled", true);
+  if (requestedCodes !== null) catalogQuery = catalogQuery.in("permission_code", requestedCodes.length ? requestedCodes : ["__none__"]);
+  const { data: enabledCatalog, error: catalogError } = await catalogQuery;
   if (catalogError) throw Object.assign(new Error("Catálogo ativo de permissões indisponível"), { status: 503 });
   const enabledCodes = new Set<string>((enabledCatalog || []).map((row: any) => String(row.permission_code)));
-  profile.permission_codes = grantCodes.filter((code: string) => enabledCodes.has(code));
+  profile.permission_codes = requestedCodes === null
+    ? [...enabledCodes]
+    : requestedCodes.filter((code: string) => enabledCodes.has(code));
   return { db, user: authData.user, profile };
 }
 
@@ -149,6 +164,13 @@ async function loadManifest(db: any, id: string) {
 async function authorizeManifest(db: any, profile: any, id: string) {
   if (!uuid(id)) throw Object.assign(new Error("Identificador inválido"), { status: 400 });
   const manifest = await loadManifest(db, id);
+  const planningStatus = ["draft", "planned"].includes(manifest.status);
+  const collaborativePlanning = profile.perfil !== "admin" && profile.perfil !== "motorista" && planningStatus;
+  const ownPlanning = planningStatus && String(manifest.criado_por || "") === String(profile.user_id || "");
+  if (collaborativePlanning || (profile.perfil !== "admin" && ownPlanning)) {
+    requirePermission(profile, "manifestos.view");
+    return manifest;
+  }
   if (profile.perfil !== "admin" && manifest.motorista_id !== profile.user_id) throw Object.assign(new Error("Manifesto não atribuído a este usuário"), { status: 404 });
   if (profile.perfil !== "admin" && !["released", "in_progress", "completed"].includes(manifest.status)) throw Object.assign(new Error("Manifesto indisponível"), { status: 404 });
   return manifest;
@@ -196,9 +218,9 @@ async function detail(db: any, manifest: any, includePdf = false, adminView = fa
     if (error) throw Object.assign(new Error("Falha ao consultar o progresso das entregas"), { status: 500 });
     deliveryStatus = Object.fromEntries((data || []).map((row: any) => [row.id, { status: row.status, completed_at: row.entregue_em }]));
   }
-  const safeManifest = { ...manifest };
-  if (!includePdf) {
-    delete safeManifest.caminho_pdf;
+      const safeManifest = { ...manifest };
+      if (!includePdf) {
+        delete safeManifest.caminho_pdf;
     delete safeManifest.hash_pdf;
     delete safeManifest.cabecalho_extraido;
     delete safeManifest.criado_por;
@@ -275,24 +297,45 @@ function restrictionsResolved(detailData: any) {
   const auditConfirms = (restriction: any) => {
     return CORE.restrictionAssociationAudited(restriction, detailData.audit || []);
   };
+  const documentAssociationMatches = (restriction: any, rule: any) => {
+    const targetIndex = restriction.manifesto_entrega_id
+      ? invoices.findIndex((invoice: any) => String(invoice.id) === String(restriction.manifesto_entrega_id))
+      : null;
+    return CORE.documentRestrictionEvidenceMatches({
+      tipo: restriction.tipo,
+      escopo: restriction.escopo,
+      target_index: targetIndex,
+      associacao_status: restriction.associacao_status,
+      association_source: rule.association_source,
+      association_basis: rule.association_basis,
+    }, restriction.evidencia_original || rule.original_text || "", invoices.map((invoice: any) => ({
+      invoice_number: invoice.numero_nf,
+      order_number: invoice.numero_pedido,
+      order_number_source: invoice.origem_pedido,
+    }))) === true;
+  };
   const sameEpoch = (value: any, expected: number) => Number.isFinite(Date.parse(value || "")) && Date.parse(value) === expected;
 
   return restrictions.every((r: any) => {
     if (!r.obrigatoria) return true;
     if (!CORE.restrictionAssociationShapeValid(r)) return false;
     if (!["confirmed", "matched_from_document", "not_applicable"].includes(r.associacao_status)) return false;
+    const rule = flattenRule(r.regra);
+    if (["appointment", "deadline"].includes(r.tipo)) {
+      if (r.associacao_status === "matched_from_document" && !documentAssociationMatches(r, rule)) return false;
+      if (r.associacao_status === "confirmed" && !auditConfirms(r)) return false;
+    }
     if (r.tipo === "safety_equipment") {
       const restored = CORE.restoreSafetyEquipmentRule(
-        { ...flattenRule(r.regra), kind: r.tipo, original_text: r.evidencia_original },
+        { ...rule, kind: r.tipo, original_text: r.evidencia_original },
         detailData.manifest?.observacoes_originais || "",
       );
       if (!String(restored.original_text || "").trim() || !restored.items.length) return false;
     }
     if (["order", "all_except_order"].includes(r.escopo)) {
       const target = invoices.find((invoice: any) => String(invoice.id) === String(r.manifesto_entrega_id));
-      if (!target || !auditConfirms(r)) return false;
+      if (!target || (r.associacao_status === "confirmed" && !auditConfirms(r))) return false;
       const reference = String(r.referencia_pedido || "").trim();
-      const rule = flattenRule(r.regra);
       const stop = stops.find((item: any) => String(item.id) === String(target.parada_id));
       if (!stop) return false;
       if (r.tipo === "appointment") {
@@ -312,6 +355,11 @@ function restrictionsResolved(detailData: any) {
           if (!otherStop || !sameEpoch(otherStop.prazo_ate, expected)) return false;
         }
       }
+    }
+    if (r.tipo === "deadline" && r.escopo === "manifesto") {
+      const expected = localEpoch(rule);
+      if (expected === null || invoices.length === 0) return false;
+      for (const stop of stops) if (!sameEpoch(stop.prazo_ate, expected)) return false;
     }
     return true;
   });
@@ -572,11 +620,19 @@ function requireParkedLocation(body: any) {
   return checked.location;
 }
 
-async function uploadPdf(db: any, req: Request, user: any) {
+async function uploadPdf(db: any, req: Request, user: any, profile: any) {
   const form = await req.formData();
   const file = form.get("file");
   const manifestoId = form.get("manifest_id");
   if (!(file instanceof File) || file.size < 5 || file.size > MAX_PDF_BYTES || !uuid(manifestoId)) throw Object.assign(new Error("PDF inválido ou maior que 20 MB"), { status: 400 });
+      const { data: existingManifest, error: manifestLookupError } = await db.from("global_manifestos")
+    .select("id,criado_por,status").eq("id", manifestoId).maybeSingle();
+  if (manifestLookupError) throw Object.assign(new Error("Não foi possível validar o rascunho para importação"), { status: 500 });
+  requirePermission(profile, "manifestos.import_pdf");
+  requirePermission(profile, existingManifest ? "manifestos.edit" : "manifestos.create");
+  if (existingManifest && profile.perfil !== "admin" && !["draft", "planned"].includes(existingManifest.status)) {
+    throw Object.assign(new Error("Usuários operacionais só podem importar PDF em rascunhos ou manifestos planejados"), { status: 403 });
+  }
   const bytes = await file.arrayBuffer();
   const signature = new TextDecoder().decode(bytes.slice(0, 5));
   if (signature !== "%PDF-") throw Object.assign(new Error("O arquivo enviado não é um PDF válido"), { status: 415 });
@@ -616,9 +672,7 @@ Deno.serve(async (req: Request) => {
     const action = req.headers.get("Content-Type")?.toLowerCase().includes("multipart/form-data") ? "upload-pdf" : "";
     const { db, user, profile } = await authenticate(req);
     if (action === "upload-pdf") {
-      if (profile.perfil !== "admin") throw Object.assign(new Error("Somente administrador ativo pode importar PDFs de manifesto"), { status: 403 });
-      requirePermission(profile, "manifestos.import_pdf");
-      const uploaded = await uploadPdf(db, req, user);
+      const uploaded = await uploadPdf(db, req, user, profile);
       uploadedPath = uploaded.path;
       return response(req, { ok: true, ...uploaded });
     }
@@ -972,7 +1026,10 @@ Deno.serve(async (req: Request) => {
       const pageLimit = Math.min(250, Math.max(1, Number.isInteger(Number(body.limit)) ? Number(body.limit) : 250));
       const offset = Math.min(100_000, Math.max(0, Number.isInteger(Number(body.offset)) ? Number(body.offset) : 0));
       let query = db.from("global_manifestos").select(columns).order("criado_em", { ascending: false }).range(offset, offset + pageLimit);
-      if (profile.perfil !== "admin") query = query.eq("motorista_id", user.id).in("status", ["released", "in_progress", "completed"]);
+      if (profile.perfil === "motorista") {
+        const ownDraftFilter = profile.permission_codes.includes("manifestos.view") ? `,and(criado_por.eq.${user.id},status.eq.draft)` : "";
+        query = query.or(`and(motorista_id.eq.${user.id},status.in.(released,in_progress,completed))${ownDraftFilter}`);
+      } else if (profile.perfil !== "admin") query = query.in("status", ["draft", "planned"]);
       const { data, error } = await query;
       if (error) throw Object.assign(new Error("Falha ao listar manifestos"), { status: 500 });
       const pendingLimit = Math.min(250, Math.max(1, Number.isInteger(Number(body.pending_limit)) ? Number(body.pending_limit) : 250));
@@ -1023,7 +1080,18 @@ Deno.serve(async (req: Request) => {
       const manifest = await authorizeManifest(db, profile, String(body.id || ""));
       const isAdmin = profile.perfil === "admin";
       const result = await detail(db, manifest, isAdmin, isAdmin);
-      if (profile.perfil === "admin" && body.include_pdf === true) {
+      const collaborativePlanning = !isAdmin && profile.perfil !== "motorista"
+        && ["draft", "planned"].includes(manifest.status)
+        && profile.permission_codes.includes("manifestos.view")
+        && profile.permission_codes.includes("manifestos.edit");
+      const ownPlanning = !isAdmin && ["draft", "planned"].includes(manifest.status)
+        && String(manifest.criado_por || "") === String(user.id)
+        && profile.permission_codes.includes("manifestos.edit");
+      if (collaborativePlanning || ownPlanning) {
+        result.manifest.hash_pdf = manifest.hash_pdf;
+        result.manifest.caminho_pdf = manifest.caminho_pdf;
+      }
+      if ((isAdmin || collaborativePlanning || ownPlanning) && body.include_pdf === true && manifest.caminho_pdf) {
         const { data, error } = await db.storage.from("global-entregas").createSignedUrl(manifest.caminho_pdf, 300);
         if (error) throw Object.assign(new Error("Não foi possível emitir acesso temporário ao PDF"), { status: 500 });
         result.manifest.pdf_signed_url = data.signedUrl;

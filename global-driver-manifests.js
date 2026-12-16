@@ -309,6 +309,15 @@
     }
     return pagesText.join('\n\n');
   };
+  const resolveRestrictionAssociations = (rules, preserveManual = false) => {
+    const resolved = core.matchOrderRestrictions({ rules }, state.invoices);
+    return resolved.map((rule, index) => {
+      const previous = rules[index] || {};
+      const manuallyAudited = previous.association_status === 'confirmed' &&
+        (previous.association_source === 'manual' || previous.confirmada_por);
+      return preserveManual && manuallyAudited ? { ...rule, ...previous } : rule;
+    });
+  };
   const parsePdf = async (file) => {
     if (!file || file.size < 5 || file.size > 20 * 1024 * 1024) throw new Error('Selecione um PDF de até 20 MB.');
     const buffer = await file.arrayBuffer();
@@ -349,9 +358,8 @@
     state.form.taxed_weight_kg = extracted.totals?.taxed_weight_kg ?? '';
     state.form.total_invoice_value = extracted.totals?.invoice_value ?? '';
     state.form.original_observations = extracted.original_observations || '';
-    state.invoices = (extracted.invoices.length ? extracted.invoices : [{ invoice_number:'', recipient:'', address:'', city:'', state:'', volumes:'', real_weight_kg:'', taxed_weight_kg:'', invoice_value:'', order_number:'', order_number_source:'unknown', service_minutes:'', confirmed:false }]).map((x) => ({ ...x, id:uuid(), stop_id:uuid(), order_number_source:x.order_number_source || 'unknown', service_minutes:settingValue('average_service_minutes'), confirmed:false }));
-    state.rules = core.parseOperationalNotes(state.form.original_observations).rules.map((r) => ({ ...r }));
-    state.rules.forEach((r) => { if (!r.association_status) r.association_status = 'needs_review'; });
+    state.invoices = (extracted.invoices.length ? extracted.invoices : [{ invoice_number:'', recipient:'', address:'', city:'', state:'', volumes:'', real_weight_kg:'', taxed_weight_kg:'', invoice_value:'', order_number:'', order_number_source:'unknown', service_minutes:'', confirmed:false }]).map((x) => ({ ...x, id:uuid(), stop_id:uuid(), document_order_number:x.order_number_source==='document_explicit'?String(x.order_number||''):null, order_number_source:x.order_number_source || 'unknown', service_minutes:settingValue('average_service_minutes'), confirmed:false }));
+    state.rules = resolveRestrictionAssociations(core.parseOperationalNotes(state.form.original_observations).rules);
     state.autoGroupedInvoiceCount=0;
     const grouping=core.suggestCompatibleStopGroups(state.invoices,state.rules);
     grouping.groups.forEach((indices)=>{const sharedStop=state.invoices[indices[0]]?.stop_id;if(!sharedStop)return;indices.slice(1).forEach((index)=>{state.invoices[index].stop_id=sharedStop;state.autoGroupedInvoiceCount++;});});
@@ -361,16 +369,17 @@
     else if (ocrAttempted && extracted.invoices.length) showMessage(`PDF escaneado lido por OCR local. ${extracted.invoices.length} entrega(s) candidata(s) carregada(s); confira todos os campos no documento antes de salvar.`, 'gd-alert');
     else if (ocrAttempted) showMessage('O PDF foi lido por OCR, mas nenhuma NF foi identificada com segurança. Nenhum manifesto foi salvo; confira o arquivo ou inclua as entregas manualmente.', 'gd-alert danger');
     else if (!extracted.original_observations) showMessage('PDF importado. Confira os dados; complete apenas o que não foi identificado com segurança.', 'gd-alert');
-    else showMessage('PDF importado. Confira as entregas e observações; o sistema validará os dados antes de calcular e liberar.', 'gd-alert');
+    else showMessage('PDF importado. Compromissos e prazos foram vinculados automaticamente quando a identificação documental é única; revise apenas os avisos de exceção.', 'gd-alert');
   };
-  const invoiceOptions = (selected = '') => '<option value="">Selecione a NF após conferir</option>' + state.invoices.map((n, i) => `<option value="${i}" ${String(i)===String(selected)?'selected':''}>NF ${esc(n.invoice_number || `sem número (${i+1})`)} — ${esc(n.recipient || 'destinatário a confirmar')}</option>`).join('');
-  const ruleLabel = (kind) => ({ appointment:'Agendamento', deadline:'Prazo limite', safety_equipment:'Equipamentos de segurança', vehicle_context_review:'Contexto do veículo', unresolved:'Pendente de confirmação' }[kind] || kind || 'Restrição');
-  const associationLabel = (status) => status==='not_applicable' ? 'Confirmado · não aplicável' : ['confirmed','matched_from_document'].includes(status) ? 'Confirmado' : 'Pendente de confirmação';
+  const invoiceOptions = (selected = '') => '<option value="">Escolha somente para resolver esta exceção</option>' + state.invoices.map((n, i) => `<option value="${i}" ${String(i)===String(selected)?'selected':''}>NF ${esc(n.invoice_number || `sem número (${i+1})`)} — ${esc(n.recipient || 'destinatário')}</option>`).join('');
+  const ruleLabel = (kind) => ({ appointment:'Agendamento', deadline:'Prazo limite', safety_equipment:'Equipamentos de segurança', vehicle_context_review:'Contexto do veículo', unresolved:'Regra não identificada' }[kind] || kind || 'Restrição');
+  const associationLabel = (rule) => rule.association_status==='not_applicable' ? 'Não aplicável' : rule.association_status==='matched_from_document' ? 'Identificado no PDF' : rule.association_status==='confirmed' ? 'Revisado pelo administrador' : 'Revisão necessária';
   const ruleGroups = () => {
     const groups=[];
     state.rules.forEach((rule,index)=>{
       const ref=rule.kind==='appointment'?rule.order_number:rule.kind==='deadline'?rule.excluded_order_number:null;
-      const key=ref?`pedido:${String(ref).toLocaleLowerCase()}`:`regra:${index}`;
+      const invoiceRef=rule.invoice_number||null;
+      const key=ref?`pedido:${String(ref).toLocaleLowerCase()}`:invoiceRef?`nf:${String(invoiceRef).replace(/^0+/, '')}`:`regra:${index}`;
       let group=groups.find((item)=>item.key===key);
       if(!group){group={key,reference:ref||'',indices:[],target_index:null,target_conflict:false,appointment_targets:new Set(),target_candidates:new Set()};groups.push(group);}
       group.indices.push(index);
@@ -390,15 +399,20 @@
   const renderRuleGroup = (group, groupIndex) => {
     const related=group.indices.map((i)=>state.rules[i]);
     const needsInvoice=related.some((rule)=>['appointment','deadline'].includes(rule.kind));
-    const selector=needsInvoice?`<label class="gd-rule-target">${group.reference?`Confirmar NF associada ao pedido ${esc(group.reference)}`:'Confirmar NF deste compromisso'} <span class="gd-muted">A seleção é confirmação administrativa e ficará registrada com identidade e horário do servidor.</span><select data-gd-rule-group="${groupIndex}">${invoiceOptions(group.target_index??'')}</select></label>`:'';
-    return `<section class="gd-rule-group">${selector}${group.indices.map((index)=>{
-      const rule=state.rules[index],assoc=rule.association_status||'needs_review',hasTime=['appointment','deadline'].includes(rule.kind);
+    const needsManualTarget=needsInvoice&&related.some((rule)=>rule.scope!=='manifesto')&&(group.target_index===null||group.target_conflict||related.some((rule)=>rule.association_status==='unresolved'));
+    const canResolveManually=legacy.perfil?.perfil==='admin';
+    const selector=needsManualTarget&&canResolveManually?`<label class="gd-rule-target">Corrigir associação${group.reference?` do pedido ${esc(group.reference)}`:''} <span class="gd-muted">Nenhum vínculo foi presumido. Selecione a NF somente após conferir o documento; a resolução será auditada.</span><select data-gd-rule-group="${groupIndex}">${invoiceOptions(group.target_index??'')}</select></label>`:'';
+    const manualNotice=needsManualTarget&&!canResolveManually?'<div class="gd-alert">Esta exceção exige revisão administrativa; nenhuma NF foi vinculada.</div>':'';
+    return `<section class="gd-rule-group">${selector}${manualNotice}${group.indices.map((index)=>{
+      const rule=state.rules[index],assoc=rule.association_status||'unresolved',hasTime=['appointment','deadline'].includes(rule.kind);
       const valueDate=rule.date||(rule.at_local||'').slice(0,10),valueTime=rule.time||(rule.at_local||'').slice(11,16);
-      const timeLabel=valueDate&&valueTime?`${valueDate} ${valueTime}`:'Data/hora pendente';
-      const timeEdit=hasTime?`<details class="gd-rule-source" ${!valueDate||!valueTime?'open':''}><summary>${!valueDate||!valueTime?'Informar horário obrigatório':'Corrigir data ou hora'}</summary><div class="gd-rule-datetime"><label>Data<input type="date" data-gd-rule-date="${index}" value="${esc(valueDate)}"></label><label>Hora<input type="time" data-gd-rule-time="${index}" value="${esc(valueTime)}"></label></div></details>`:'';
+      const timeLabel=valueDate&&valueTime?`${valueDate} ${valueTime}`:'Data/hora não identificada';
+      const timeEdit=hasTime?`<details class="gd-rule-source" ${!valueDate||!valueTime?'open':''}><summary>${!valueDate||!valueTime?'Informar dado ausente':'Corrigir data ou hora (opcional)'}</summary><div class="gd-rule-datetime"><label>Data<input type="date" data-gd-rule-date="${index}" value="${esc(valueDate)}"></label><label>Hora<input type="time" data-gd-rule-time="${index}" value="${esc(valueTime)}"></label></div></details>`:'';
       const contextReview=rule.kind==='vehicle_context_review'?`<details class="gd-rule-source" open><summary>Revisão necessária do contexto do veículo</summary><label>Interpretação após conferir o PDF<select data-gd-context-review="${index}"><option value="">Pendente de confirmação</option><option value="ppe_only" ${rule.manual_resolution==='ppe_only'?'selected':''}>Confirmo que esta menção não exige tipo de veículo; o requisito de EPI permanece</option></select></label></details>`:'';
       const equipment=rule.kind==='safety_equipment'&&(rule.items||[]).length?`<span class="gd-tag">${esc((rule.items||[]).join(', '))}</span>`:'';
-      return `<div class="gd-rule-line"><div class="gd-rule-heading"><b>${esc(ruleLabel(rule.kind))}</b><span class="gd-tag ${['unresolved','needs_review'].includes(assoc)?'warn':'ok'}">${esc(associationLabel(assoc))}</span></div>${equipment}${hasTime?`<div class="gd-muted">${esc(timeLabel)}</div>`:''}${timeEdit}${contextReview}</div>`;
+      const reason=assoc==='unresolved'?`<div class="gd-alert danger">${esc(rule.association_reason||'Não foi possível identificar uma única NF para esta regra. Nenhum vínculo foi criado automaticamente.')}</div>`:'';
+      const identified=assoc==='matched_from_document'?`<div class="gd-muted">${esc(rule.association_basis==='document_order'?'Pedido identificado no PDF':rule.association_basis==='document_invoice_number'?'NF identificada no PDF':rule.association_basis==='document_order_and_invoice'?'Pedido e NF conferem no PDF':rule.association_basis==='single_invoice_manifest'?'Única NF do manifesto':rule.association_basis==='manifest_scope'?'Prazo aplicado ao manifesto':'Identificação documental única')}</div>`:'';
+      return `<div class="gd-rule-line"><div class="gd-rule-heading"><b>${esc(ruleLabel(rule.kind))}</b><span class="gd-tag ${['unresolved','needs_review'].includes(assoc)?'warn':'ok'}">${esc(associationLabel(rule))}</span></div>${identified}${reason}${equipment}${hasTime?`<div class="gd-muted">${esc(timeLabel)}</div>`:''}${timeEdit}${contextReview}</div>`;
     }).join('')}</section>`;
   };
   const renderEditor = async () => {
@@ -425,8 +439,8 @@
        <label>Jornada máxima (min) · antes do cálculo<input data-gd-field="max_shift_minutes" type="number" min="1" value="${esc(state.form.max_shift_minutes)}"></label><label>Direção contínua máxima (min) · antes do cálculo<input data-gd-field="max_continuous_drive_minutes" type="number" min="0" value="${esc(state.form.max_continuous_drive_minutes)}"></label><label>Pausa/descanso (min) · antes do cálculo<input data-gd-field="break_minutes" type="number" min="0" value="${esc(state.form.break_minutes)}"></label>
        <label>Volumes totais<input data-gd-field="total_volumes" type="number" min="0" value="${esc(state.form.total_volumes)}"></label><label>Peso real total (kg)<input data-gd-field="real_weight_kg" type="number" min="0" step="0.001" value="${esc(state.form.real_weight_kg)}"></label><label>Peso taxado total (kg)<input data-gd-field="taxed_weight_kg" type="number" min="0" step="0.001" value="${esc(state.form.taxed_weight_kg)}"></label><label>Valor total das NFs (R$)<input data-gd-field="total_invoice_value" type="number" min="0" step="0.01" value="${esc(state.form.total_invoice_value)}"></label>
        <label>Margem de segurança desta viagem (min) · antes do cálculo<input data-gd-field="safety_buffer_minutes" type="number" min="0" value="${esc(state.form.safety_buffer_minutes??settingValue('safety_buffer_minutes'))}"></label>
-      </div></details><details class="gd-trip-details"><summary>Corrigir texto original do PDF</summary><label>Texto lido/transcrito<textarea rows="4" data-gd-field="original_observations">${esc(state.form.original_observations)}</textarea></label><button id="gdInterpret" class="btn ghost" type="button">Atualizar interpretação</button><p class="gd-muted">A associação não é inferida: a seleção da NF é uma confirmação administrativa registrada em auditoria.</p></details></section>
-      <section class="gd-card"><div class="gd-toolbar"><div><h3>Entregas</h3><p class="gd-muted">Os campos podem ficar pendentes no rascunho; confirme NF, destinatário, endereço, cidade/UF e atendimento antes de calcular a rota.</p></div><button id="gdAddInvoice" class="btn ghost">Adicionar entrega</button></div><div class="gd-tablewrap"><table class="gd-invoice-table"><thead><tr><th>NF</th><th>Destinatário</th><th>Endereço</th><th>Cidade/UF</th><th>Vol.</th><th>Outros dados</th></tr></thead><tbody id="gdInvoices">${state.invoices.map(renderInvoice).join('')}</tbody></table></div></section>
+      </div></details><details class="gd-trip-details"><summary>Corrigir texto original do PDF</summary><label>Texto lido/transcrito<textarea rows="4" data-gd-field="original_observations">${esc(state.form.original_observations)}</textarea></label><button id="gdInterpret" class="btn ghost" type="button">Atualizar interpretação</button><p class="gd-muted">Vínculos documentais únicos são automáticos. O sistema não associa quando há ambiguidade; somente essas exceções exigem correção auditada.</p></details></section>
+      <section class="gd-card"><div class="gd-toolbar"><div><h3>Entregas</h3><p class="gd-muted">Revise ou complete somente os dados indispensáveis que não foram identificados no PDF antes da liberação.</p></div><button id="gdAddInvoice" class="btn ghost">Adicionar entrega</button></div><div class="gd-tablewrap"><table class="gd-invoice-table"><thead><tr><th>NF</th><th>Destinatário</th><th>Endereço</th><th>Cidade/UF</th><th>Vol.</th><th>Outros dados</th></tr></thead><tbody id="gdInvoices">${state.invoices.map(renderInvoice).join('')}</tbody></table></div></section>
       <section class="gd-card gd-operational-summary"><h3>Observações operacionais</h3>${state.form.original_observations?`<div class="gd-observations">${esc(state.form.original_observations)}</div>`:'<div class="gd-muted">Nenhuma observação extraída do documento.</div>'}<div id="gdRules">${ruleGroups().map(renderRuleGroup).join('')||'<div class="gd-empty">Nenhuma restrição interpretada; confira o texto original antes de liberar.</div>'}</div>${(state.activeDetail?.audit||[]).filter((entry)=>entry.evento==='restriction_association_confirmed').length?`<details class="gd-audit"><summary>Auditoria das associações pedido–NF</summary>${(state.activeDetail.audit||[]).filter((entry)=>entry.evento==='restriction_association_confirmed').map((entry)=>`<div><b>${esc(entry.detalhes?.order_reference||'Pedido')}</b> · NF ${esc(entry.detalhes?.invoice_number||'—')} · administrador ${esc(entry.ator_id)} · ${esc(fmt(entry.registrado_em))}</div>`).join('')}</details>`:''}</section>
       <div class="gd-actions">${['draft','planned'].includes(state.form.status)?`<label class="gd-release-ack"><input id="gdReleaseAck" type="checkbox" ${state.form.review_confirmed===true?'checked':''}><span>Confirmo que conferi as notas, os endereços, motorista, origem/partida, veículo, jornada e observações/restrições operacionais.</span></label><button id="gdComplete" class="btn orange" ${state.completionBusy?'disabled':''}>${state.completionBusy?'Processando…':'Salvar e liberar para o motorista'}</button>`:state.form.status==='released'&&!state.form.started_at?`<button id="gdRecalculateRoute" class="btn ghost" ${state.completionBusy?'disabled':''}>${state.completionBusy?'Processando…':'Recalcular rota'}</button><span class="gd-muted">A rota só pode ser recalculada antes do início do manifesto.</span>`:`<span class="gd-tag ok">Manifesto já iniciado ou concluído</span>`}</div>
       <div id="gdEditorMessage" class="gd-statusline" role="status"></div><div id="gdRouteResult"></div>`;
@@ -454,15 +468,15 @@
     target.querySelector('#gdDeleteActiveDraft')?.addEventListener('click',(event)=>deleteDraft(state.active,event.currentTarget));
     target.querySelectorAll('[data-gd-open-config]').forEach((a)=>a.addEventListener('click',(event)=>{event.preventDefault();openPage('config');}));
     target.querySelectorAll('[data-gd-field]').forEach((el)=>{const update=()=>{state.form[el.dataset.gdField]=el.value;if(el.dataset.gdField==='driver_id'){const driver=(legacy.motoristas||[]).find((item)=>item.user_id===el.value);state.form.driver_name=driver?.nome||driver?.email||null;}invalidateReleaseConfirmation();};el.addEventListener('input',update);el.addEventListener('change',update);});
-    target.querySelectorAll('[data-gd-invoice-field]').forEach((el)=>{const update=()=>{const invoice=state.invoices[Number(el.dataset.gdInvoice)];if(invoice)invoice[el.dataset.gdInvoiceField]=el.value;invalidateReleaseConfirmation();};el.addEventListener('input',update);el.addEventListener('change',update);});
+    target.querySelectorAll('[data-gd-invoice-field]').forEach((el)=>{const update=()=>{const invoice=state.invoices[Number(el.dataset.gdInvoice)];if(invoice){const field=el.dataset.gdInvoiceField;invoice[field]=el.value;if(field==='order_number'){invoice.order_number_source=String(el.value||'').trim()?(invoice.document_order_number&&String(invoice.document_order_number)===String(el.value)?'document_explicit':'admin_confirmed'):'unknown';}if(field==='order_number_source'&&el.value==='document_explicit'&&(!invoice.document_order_number||String(invoice.document_order_number)!==String(invoice.order_number||'')))invoice.order_number_source=String(invoice.order_number||'').trim()?'admin_confirmed':'unknown';}invalidateReleaseConfirmation();};el.addEventListener('input',update);el.addEventListener('change',()=>{update();if(['order_number','order_number_source'].includes(el.dataset.gdInvoiceField)){state.rules=resolveRestrictionAssociations(state.rules,true);renderEditor();}});});
     target.querySelectorAll('[data-gd-invoice-stop]').forEach((el)=>el.addEventListener('change',()=>{const invoice=state.invoices[Number(el.dataset.gdInvoiceStop)];if(!invoice)return;invalidateReleaseConfirmation();invoice.stop_id=el.value==='__new__'?uuid():el.value;renderEditor();}));
-    target.querySelectorAll('[data-gd-rule-group]').forEach((el)=>el.addEventListener('change',()=>{const group=ruleGroups()[Number(el.dataset.gdRuleGroup)];if(!group)return;invalidateReleaseConfirmation();const selected=el.value===''?null:Number(el.value);group.indices.forEach((i)=>{const rule=state.rules[i];if(['appointment','deadline'].includes(rule.kind)){rule.target_index=selected;rule.association_status=selected===null?'unresolved':'confirmed';}});renderEditor();}));
+    target.querySelectorAll('[data-gd-rule-group]').forEach((el)=>el.addEventListener('change',()=>{const group=ruleGroups()[Number(el.dataset.gdRuleGroup)];if(!group)return;invalidateReleaseConfirmation();const selected=el.value===''?null:Number(el.value);group.indices.forEach((i)=>{const rule=state.rules[i];if(['appointment','deadline'].includes(rule.kind)&&rule.scope!=='manifesto'){rule.target_index=selected;rule.association_status=selected===null?'unresolved':'confirmed';rule.association_source=selected===null?null:'manual';rule.association_basis=selected===null?null:'manual_admin_selection';}});renderEditor();}));
     target.querySelectorAll('[data-gd-rule-date]').forEach((el)=>el.addEventListener('input',()=>{const rule=state.rules[Number(el.dataset.gdRuleDate)];if(rule){invalidateReleaseConfirmation();rule.date=el.value;if(rule.kind==='appointment')rule.at_local=`${el.value}T${rule.time||(rule.at_local||'').slice(11,16)}`;}}));
     target.querySelectorAll('[data-gd-rule-time]').forEach((el)=>el.addEventListener('input',()=>{const rule=state.rules[Number(el.dataset.gdRuleTime)];if(rule){invalidateReleaseConfirmation();rule.time=el.value;if(rule.kind==='appointment')rule.at_local=`${rule.date||(rule.at_local||'').slice(0,10)}T${el.value}`;}}));
     target.querySelectorAll('[data-gd-context-review]').forEach((el)=>el.addEventListener('change',()=>{const rule=state.rules[Number(el.dataset.gdContextReview)];if(rule){invalidateReleaseConfirmation();rule.manual_resolution=el.value;rule.association_status=el.value==='ppe_only'?'not_applicable':'needs_review';renderEditor();}}));
     target.querySelector('#gdAddInvoice').addEventListener('click',()=>{invalidateReleaseConfirmation();state.invoices.push({id:uuid(),stop_id:uuid(),invoice_number:'',series:'',recipient:'',address:'',city:'',state:'',volumes:'',real_weight_kg:'',taxed_weight_kg:'',invoice_value:'',order_number:'',order_number_source:'unknown',service_minutes:settingValue('average_service_minutes'),confirmed:false});renderEditor();});
     target.querySelectorAll('[data-gd-remove-invoice]').forEach((el)=>el.addEventListener('click',()=>{if(state.invoices.length<=1){showEditorMessage('O manifesto precisa conter ao menos uma NF.','error');return;}invalidateReleaseConfirmation();const removed=Number(el.dataset.gdRemoveInvoice);state.invoices.splice(removed,1);state.rules.forEach((r)=>{if(r.target_index===removed){r.target_index=null;r.association_status='unresolved';}else if(Number.isInteger(r.target_index)&&r.target_index>removed)r.target_index--});renderEditor();}));
-    target.querySelector('#gdInterpret').addEventListener('click',()=>{invalidateReleaseConfirmation();const obs=target.querySelector('[data-gd-field="original_observations"]').value;state.form.original_observations=obs;state.rules=core.parseOperationalNotes(obs).rules.map((r)=>({...r,association_status:r.association_status||'needs_review'}));renderEditor();});
+    target.querySelector('#gdInterpret').addEventListener('click',()=>{invalidateReleaseConfirmation();const obs=target.querySelector('[data-gd-field="original_observations"]').value;state.form.original_observations=obs;state.rules=resolveRestrictionAssociations(core.parseOperationalNotes(obs).rules);renderEditor();});
     target.querySelector('#gdReleaseAck')?.addEventListener('change',(event)=>{state.form.review_confirmed=event.currentTarget.checked;if(!event.currentTarget.checked)invalidateReleaseConfirmation();});
     target.querySelector('#gdComplete')?.addEventListener('click',()=>saveDraft('release'));
     target.querySelector('#gdRecalculateRoute')?.addEventListener('click',()=>recalculateReleasedRoute());
@@ -494,8 +508,22 @@
         const rule=state.rules[index];if(rule.required===false)continue;
         if(!rule.original_text&&!f.original_observations)throw new Error('Há uma restrição sem trecho original para conferência.');
         if(['appointment','deadline'].includes(rule.kind)){
-          if(!Number.isInteger(rule.target_index)||!state.invoices[rule.target_index])throw new Error(`Confirme a NF associada para ${ruleLabel(rule.kind)}${group.reference?` do pedido ${group.reference}`:''}.`);
-          if(group.reference){const match=core.findExplicitOrderInvoice(group.reference,state.invoices);if(match&&match.index!==group.target_index)throw new Error(`O documento associa o pedido ${group.reference} a outra NF. Revise a seleção administrativa antes de liberar.`);const selected=state.invoices[group.target_index];if(selected.order_number_source==='document_explicit'&&String(selected.order_number||'').trim()!==String(group.reference).trim())throw new Error(`A NF selecionada contém outra referência documental de pedido; confirme a associação no documento antes de liberar.`);}
+          if(rule.kind==='deadline'&&rule.scope==='manifesto'){
+            if(rule.association_status!=='matched_from_document'||rule.association_source!=='document'||rule.association_basis!=='manifest_scope')throw new Error('O prazo geral do manifesto não foi identificado com segurança. Revise a observação original.');
+          }else{
+            const target=Number.isInteger(group.target_index)?group.target_index:rule.target_index;
+            if(!Number.isInteger(target)||!state.invoices[target])throw new Error(`Há uma exceção sem NF associada para ${ruleLabel(rule.kind)}${group.reference?` do pedido ${group.reference}`:''}. Escolha a NF somente após conferir o documento.`);
+            if(rule.association_status==='matched_from_document'){
+              if(rule.association_source!=='document')throw new Error('A associação automática não contém origem documental verificável.');
+              const match=group.reference?core.findExplicitOrderInvoice(group.reference,state.invoices):null;
+              if(match&&match.index!==target)throw new Error(`O PDF associa o pedido ${group.reference} a outra NF. Nenhum vínculo automático foi aplicado.`);
+              const selected=state.invoices[target];
+              if(group.reference&&selected.order_number_source==='document_explicit'&&String(selected.order_number||'').trim()!==String(group.reference).trim())throw new Error('O pedido documentado não corresponde à NF associada. Revise a exceção no PDF.');
+            }else if(rule.association_status==='confirmed'&&rule.association_source==='manual'&&legacy.perfil?.perfil==='admin'){
+              // Exceções manuais são permitidas apenas para administrador e auditadas no backend.
+            }else throw new Error(`A exceção de ${ruleLabel(rule.kind)} exige resolução administrativa auditada.`);
+            rule.target_index=target;
+          }
           const date=rule.date||(rule.at_local||'').slice(0,10),time=rule.time||(rule.at_local||'').slice(11,16);
           if(!date||!time)throw new Error(`${ruleLabel(rule.kind)} exige data e hora válidas.`);
           if(rule.kind==='appointment')rule.at_local=`${date}T${time}`;
@@ -515,7 +543,7 @@
       for(const rule of state.rules) if(rule.required!==false){
         if(rule.kind==='safety_equipment') rule.association_status='matched_from_document';
         else if(rule.kind==='vehicle_context_review') rule.association_status='not_applicable';
-        else if(['appointment','deadline'].includes(rule.kind)) rule.association_status='confirmed';
+        else if(['appointment','deadline'].includes(rule.kind)&&rule.association_status==='confirmed'&&rule.association_source!=='manual') throw new Error(`O vínculo de ${ruleLabel(rule.kind)} precisa ser documentalmente identificado ou resolvido manualmente por administrador.`);
       }
       state.invoices.forEach((invoice)=>{invoice.confirmed=true;});
       f.duty_confirmed=true;f.vehicle_confirmed=true;f.checklist_confirmed=true;f.review_confirmed=true;
@@ -552,21 +580,34 @@
     const invoices=state.invoices;
     const groups=ruleGroups();
     const restrictions=state.rules.map((r,index)=>{
-      let stopId=null,invoiceId=null,scope=r.scope||'manifesto',association=r.association_status||'needs_review';
-      if(['appointment','deadline'].includes(r.kind)){
-        const group=groups.find((item)=>item.indices.includes(index));
-        const target=Number.isInteger(group?.target_index)?group.target_index:Number.isInteger(r.target_index)?r.target_index:null;
-        if(target!==null && invoices[target]){
-          invoiceId=invoices[target].id; association='confirmed';
-          const reference=r.order_number||r.excluded_order_number||null;
-          if(reference&&invoices[target].order_number_source!=='document_explicit'){invoices[target].order_number=reference;invoices[target].order_number_source='admin_confirmed';}
-          if(r.kind==='appointment') {scope='order'; const when=r.at_local||`${r.date||''}T${r.time||''}`; const iso=localToIso(when); if(!iso) throw new Error('Agendamento sem data/hora local válida.'); const stop=stopsById.get(invoices[target].stop_id); stop.window_start=iso; stop.window_end=iso;}
-          else {scope='all_except_order'; const appointment=group?.indices.map((i)=>state.rules[i]).find((item)=>item.kind==='appointment'); const date=r.date||appointment?.date||(appointment?.at_local||'').slice(0,10)||state.form.issue_date; const time=r.time; const iso=localToIso(`${date}T${time}`); if(!iso) throw new Error('Prazo das demais entregas sem data/hora confirmada.'); for(let i=0;i<invoices.length;i++) if(i!==target){const stop=stopsById.get(invoices[i].stop_id); stop.deadline_at=iso;}}
-        } else {scope='unresolved'; association='unresolved';}
-      } else if(r.kind==='safety_equipment' && ['confirmed','matched_from_document'].includes(association)) association='matched_from_document';
-      if(r.required && ['unresolved','needs_review'].includes(association)) association='unresolved';
-      const group=groups.find((item)=>item.indices.includes(index));const targetIndex=Number.isInteger(group?.target_index)?group.target_index:r.target_index??null;
-      return {id:r.id||uuid(),stop_id:stopId,invoice_id:invoiceId,kind:r.kind||'other',scope,order_number:r.order_number||r.excluded_order_number||null,required:r.required!==false,association_status:association,original_text:r.original_text||state.form.original_observations,rule:{...r,scope,association_status:association,original_text:r.original_text||state.form.original_observations,target_index:targetIndex}};
+      let stopId=null,invoiceId=null,scope=r.scope||'manifesto',association=r.association_status||'unresolved';
+      const group=groups.find((item)=>item.indices.includes(index));
+      const target=Number.isInteger(group?.target_index)?group.target_index:Number.isInteger(r.target_index)?r.target_index:null;
+      const date=r.date||(r.at_local||'').slice(0,10),time=r.time||(r.at_local||'').slice(11,16);
+      const iso=date&&time?localToIso(`${date}T${time}`):null;
+      if(r.kind==='appointment'){
+        if(target!==null&&invoices[target]){
+          invoiceId=invoices[target].id;scope='order';
+          association=r.association_status==='confirmed'&&r.association_source==='manual'?'confirmed':r.association_status==='matched_from_document'&&r.association_source==='document'?'matched_from_document':'unresolved';
+          const reference=r.order_number||null;
+          if(reference&&invoices[target].order_number_source!=='document_explicit'&&r.association_source==='manual'){invoices[target].order_number=reference;invoices[target].order_number_source='admin_confirmed';}
+          if(iso){const stop=stopsById.get(invoices[target].stop_id);stop.window_start=iso;stop.window_end=iso;}else association='unresolved';
+        }else{scope='unresolved';association='unresolved';}
+      }else if(r.kind==='deadline'){
+        if(r.scope==='manifesto'&&r.association_status==='matched_from_document'&&r.association_source==='document'){
+          scope='manifesto';association=iso?'matched_from_document':'unresolved';
+          if(iso)for(const invoice of invoices){const stop=stopsById.get(invoice.stop_id);stop.deadline_at=iso;}
+        }else if(target!==null&&invoices[target]){
+          invoiceId=invoices[target].id;scope='all_except_order';
+          association=r.association_status==='confirmed'&&r.association_source==='manual'?'confirmed':r.association_status==='matched_from_document'&&r.association_source==='document'?'matched_from_document':'unresolved';
+          const reference=r.excluded_order_number||r.order_number||null;
+          if(reference&&invoices[target].order_number_source!=='document_explicit'&&r.association_source==='manual'){invoices[target].order_number=reference;invoices[target].order_number_source='admin_confirmed';}
+          if(iso){for(let i=0;i<invoices.length;i++)if(i!==target){const stop=stopsById.get(invoices[i].stop_id);stop.deadline_at=iso;}}else association='unresolved';
+        }else{scope='unresolved';association='unresolved';}
+      }else if(r.kind==='safety_equipment'&&['confirmed','matched_from_document'].includes(association))association='matched_from_document';
+      if(r.required&&['unresolved','needs_review'].includes(association))association='unresolved';
+      const targetIndex=scope==='manifesto'?null:Number.isInteger(group?.target_index)?group.target_index:r.target_index??null;
+      return {id:r.id||uuid(),stop_id:stopId,invoice_id:invoiceId,kind:r.kind||'other',scope,order_number:r.order_number||r.excluded_order_number||null,required:r.required!==false,association_status:association,original_text:r.original_text||state.form.original_observations,rule:{...r,scope,association_status:association,association_source:r.association_source||null,association_basis:r.association_basis||null,date,time,original_text:r.original_text||state.form.original_observations,target_index:targetIndex}};
     });
     return {id:f.id,manifest_number:String(f.manifest_number).trim(),issue_date:f.issue_date||null,driver_id:f.driver_id||null,driver_name:f.driver_name||null,vehicle_plate:f.vehicle_plate||null,vehicle_type:f.vehicle_type||null,freight_number:f.freight_number||null,origin_address:emptyToNull(f.origin_address),departure_at:localToIso(f.departure_at),duty:{max_shift_minutes:numberOrNull(f.max_shift_minutes),max_continuous_drive_minutes:numberOrNull(f.max_continuous_drive_minutes),break_minutes:numberOrNull(f.break_minutes),safety_buffer_minutes:numberOrNull(f.safety_buffer_minutes)},duty_confirmed:!!f.duty_confirmed,vehicle_confirmed:!!f.vehicle_confirmed,checklist_confirmed:!!f.checklist_confirmed,review_confirmed:!!f.review_confirmed,original_observations:f.original_observations||'',totals:{invoice_count:invoices.length,volumes:numberOrNull(f.total_volumes),real_weight_kg:numberOrNull(f.real_weight_kg),taxed_weight_kg:numberOrNull(f.taxed_weight_kg),invoice_value:numberOrNull(f.total_invoice_value)},parsed_header:f.parsed_header||{},source_sha256:f.source_sha256||state.fileHash,source_pdf_path:f.source_pdf_path||`manifestos/${f.id}/${f.source_sha256||state.fileHash}.pdf`,stops:[...stopsById.values()],restrictions};
   };
@@ -764,9 +805,10 @@
     state.invoices=(data.invoices||[]).map((i)=>{
       const s=stops.get(i.parada_id)||{};
       const location=core.manifestRouteLocation(i,stops.get(i.parada_id));
-      return {id:i.id,stop_id:i.parada_id,invoice_number:i.numero_nf,series:i.serie,access_key:i.chave_acesso,recipient:i.destinatario,address:location.address,city:location.city,state:location.state,volumes:i.volumes,real_weight_kg:i.peso_real_kg,taxed_weight_kg:i.peso_taxado_kg,invoice_value:i.valor_nota,freight_number:(data.manifest.cabecalho_extraido?.freight_numbers||[]).find((x)=>String(x.invoice_number)===String(i.numero_nf))?.freight_number||'',order_number:i.numero_pedido,order_number_source:i.origem_pedido,service_minutes:s.minutos_atendimento,confirmed:s.dados_confirmados,latitude:s.latitude,longitude:s.longitude,window_start:s.janela_inicio,window_end:s.janela_fim,deadline_at:s.prazo_ate,rest_allowed:s.parada_descanso_permitida,delivery_status:i.delivery_status};
+      return {id:i.id,stop_id:i.parada_id,invoice_number:i.numero_nf,series:i.serie,access_key:i.chave_acesso,recipient:i.destinatario,address:location.address,city:location.city,state:location.state,volumes:i.volumes,real_weight_kg:i.peso_real_kg,taxed_weight_kg:i.peso_taxado_kg,invoice_value:i.valor_nota,freight_number:(data.manifest.cabecalho_extraido?.freight_numbers||[]).find((x)=>String(x.invoice_number)===String(i.numero_nf))?.freight_number||'',order_number:i.numero_pedido,order_number_source:i.origem_pedido||'unknown',document_order_number:i.origem_pedido==='document_explicit'?String(i.numero_pedido||''):null,service_minutes:s.minutos_atendimento,confirmed:s.dados_confirmados,latitude:s.latitude,longitude:s.longitude,window_start:s.janela_inicio,window_end:s.janela_fim,deadline_at:s.prazo_ate,rest_allowed:s.parada_descanso_permitida,delivery_status:i.delivery_status};
     });
-    state.rules=(data.restrictions||[]).map((r)=>{const persisted=normalizePersistedRule(r.regra);const rule={...persisted,id:r.id,kind:r.tipo,scope:r.escopo,order_number:r.referencia_pedido||persisted.order_number||null,excluded_order_number:r.tipo==='deadline'?(r.referencia_pedido||persisted.excluded_order_number||persisted.order_number||null):persisted.excluded_order_number,association_status:r.associacao_status,original_text:r.evidencia_original||persisted.original_text||data.manifest.observacoes_originais||'',required:r.obrigatoria,target_index:state.invoices.findIndex((i)=>i.id===r.manifesto_entrega_id)};return rule.kind==='safety_equipment'?core.restoreSafetyEquipmentRule(rule,r.evidencia_original||data.manifest.observacoes_originais||''):rule;});
+    state.rules=(data.restrictions||[]).map((r)=>{const persisted=normalizePersistedRule(r.regra);const rule={...persisted,id:r.id,kind:r.tipo,scope:r.escopo,order_number:r.referencia_pedido||persisted.order_number||null,excluded_order_number:r.tipo==='deadline'?(r.referencia_pedido||persisted.excluded_order_number||persisted.order_number||null):persisted.excluded_order_number,association_status:r.associacao_status,association_source:persisted.association_source||(r.associacao_status==='confirmed'?'manual':r.associacao_status==='matched_from_document'?'document':null),original_text:r.evidencia_original||persisted.original_text||data.manifest.observacoes_originais||'',required:r.obrigatoria,target_index:state.invoices.findIndex((i)=>i.id===r.manifesto_entrega_id),confirmada_por:r.confirmada_por||null};return rule.kind==='safety_equipment'?core.restoreSafetyEquipmentRule(rule,r.evidencia_original||data.manifest.observacoes_originais||''):rule;});
+    state.rules=resolveRestrictionAssociations(state.rules,true);
     state.form={id:data.manifest.id,status:data.manifest.status,started_at:data.manifest.iniciado_em,manifest_number:data.manifest.numero_manifesto,issue_date:data.manifest.data_emissao||'',driver_id:data.manifest.motorista_id||'',driver_name:data.manifest.motorista_nome||'',vehicle_plate:data.manifest.placa||'',vehicle_type:data.manifest.tipo_veiculo||'',freight_number:data.manifest.numero_frete||'',origin_address:data.manifest.endereco_origem||'',departure_at:isoToLocal(data.manifest.partida_em),max_shift_minutes:data.manifest.jornada?.max_shift_minutes??'',max_continuous_drive_minutes:data.manifest.jornada?.max_continuous_drive_minutes??'',break_minutes:data.manifest.jornada?.break_minutes??'',safety_buffer_minutes:data.manifest.cabecalho_extraido?.operational_settings?.safety_buffer_minutes??settingValue('safety_buffer_minutes'),duty_confirmed:data.manifest.jornada_confirmada,vehicle_confirmed:data.manifest.veiculo_confirmado,checklist_confirmed:data.manifest.checklist_confirmado,review_confirmed:data.manifest.revisao_administrativa,total_volumes:data.manifest.totais?.volumes??'',real_weight_kg:data.manifest.totais?.real_weight_kg??'',taxed_weight_kg:data.manifest.totais?.taxed_weight_kg??'',total_invoice_value:data.manifest.totais?.invoice_value??'',original_observations:data.manifest.observacoes_originais||'',parsed_header:data.manifest.cabecalho_extraido||{},source_sha256:data.manifest.hash_pdf,source_pdf_path:data.manifest.caminho_pdf,pdf_signed_url:data.manifest.pdf_signed_url};
     state.form.safety_buffer_minutes=data.manifest.jornada?.safety_buffer_minutes??data.manifest.cabecalho_extraido?.operational_settings?.safety_buffer_minutes??settingValue('safety_buffer_minutes');
     const activeRoute=(data.routes||[]).find((r)=>r.status==='active');const validationStatus=activeRoute?.metricas?.validation_status||(activeRoute?.fonte==='manual_review'?'pending':'validated');state.route=activeRoute?{feasible:activeRoute.fonte==='google_routes_api'&&validationStatus==='validated',source:activeRoute.fonte,validation_status:validationStatus,provisional:validationStatus==='pending',sequence:activeRoute.sequencia,arrivals:activeRoute.chegadas,geometry:activeRoute.metricas?.geometry,traffic_aware:activeRoute.trafego_considerado,metrics:activeRoute.metricas}:null;state.routeId=activeRoute?.id||null;state.sequence=state.route?.sequence||[];

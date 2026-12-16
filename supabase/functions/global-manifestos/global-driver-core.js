@@ -79,14 +79,18 @@
     const rules = [];
     const orderMatches = [...text.matchAll(/\bPEDIDO\s*(?:N(?:UMERO|º|°|O)?\s*)?[:#-]?\s*([A-Z0-9-]{3,30})\b/g)];
     const orderNumber = orderMatches.length === 1 ? orderMatches[0][1] : null;
-    if (orderMatches.length > 1) warnings.push('Mais de um pedido foi detectado na observação; confirme manualmente as associações.');
+    if (orderMatches.length > 1) warnings.push('Mais de um pedido foi detectado na observação; a associação precisa de revisão para evitar vínculo incorreto.');
+    const invoiceMatches = [...text.matchAll(/\b(?:NF|NOTA\s+FISCAL)\s*(?:N(?:UMERO|º|°|O)?\s*)?[:#-]?\s*(\d{1,12})\b/g)];
+    const invoiceNumbers = [...new Set(invoiceMatches.map((match) => match[1]))];
+    const invoiceNumber = invoiceNumbers.length === 1 ? invoiceNumbers[0] : null;
+    if (invoiceNumbers.length > 1) warnings.push('Mais de uma NF foi mencionada na observação; o compromisso precisa de revisão para evitar associação incorreta.');
 
     const appointment = text.match(/ENTREGA(?:R)?\s+(?:DIA\s+)?(\d{1,2})\/(\d{1,2})\/(\d{2,4})\s+AS\s+(\d{1,2})(?:\s*H(?:S|RS?)?|\s*:\s*(\d{2}))?/);
     let appointmentAt = null;
     if (appointment) {
       appointmentAt = parseDateTime(appointment[1], appointment[2], appointment[3], appointment[4], appointment[5] || 0);
       if (appointmentAt) {
-        rules.push({ kind: 'appointment', scope: orderNumber ? 'order' : 'unresolved', order_number: orderNumber, at_local: appointmentAt, required: true, association_status: orderNumber ? 'unresolved' : 'unresolved', original_text: original });
+        rules.push({ kind: 'appointment', scope: orderNumber || invoiceNumber ? 'order' : 'unresolved', order_number: orderNumber, invoice_number: invoiceNumber, at_local: appointmentAt, required: true, association_status: 'unresolved', original_text: original });
       } else warnings.push('A data ou hora do agendamento não pôde ser validada.');
     }
 
@@ -97,10 +101,13 @@
     if (deadlineMatch && isRemainingDeadline) {
       const time = validTime(Number(deadlineMatch[1]), Number(deadlineMatch[2] || 0));
       const contextualDate = appointmentAt ? appointmentAt.slice(0, 10) : null;
-      rules.push({ kind: 'deadline', scope: orderNumber ? 'all_except_order' : 'unresolved', excluded_order_number: orderNumber, date: contextualDate, date_basis: contextualDate ? 'same_manifest_context' : 'not_specified', time, required: true, association_status: 'unresolved', original_text: original });
+      rules.push({ kind: 'deadline', scope: orderNumber || invoiceNumber ? 'all_except_order' : 'unresolved', excluded_order_number: orderNumber, invoice_number: invoiceNumber, date: contextualDate, date_basis: contextualDate ? 'same_manifest_context' : 'not_specified', time, required: true, association_status: 'unresolved', original_text: original });
       if (!contextualDate) warnings.push('O prazo das demais entregas não tem data explícita; informe a data antes de liberar.');
     } else if (deadlineMatch) {
-      rules.push({ kind: 'deadline', scope: 'manifesto', date: appointmentAt ? appointmentAt.slice(0, 10) : null, time: validTime(Number(deadlineMatch[1]), Number(deadlineMatch[2] || 0)), required: true, association_status: 'needs_review', original_text: original });
+      const date = appointmentAt ? appointmentAt.slice(0, 10) : null;
+      const time = validTime(Number(deadlineMatch[1]), Number(deadlineMatch[2] || 0));
+      rules.push({ kind: 'deadline', scope: 'manifesto', date, time, required: true, association_status: 'matched_from_document', association_source: 'document', association_basis: 'manifest_scope', original_text: original });
+      if (!date) warnings.push('O prazo foi identificado, mas a data não consta nas observações; informe a data para que o roteirizador aplique o SLA.');
     }
 
     const vehicle = text.match(/\b(FIORINO|VAN|VUC|CAMINHAO|CAMINHÃO|CARRETA|MOTO|MOTOCICLETA)\b/);
@@ -131,6 +138,7 @@
       freight_number: extra ? extra[1] : null,
       rules,
       warnings,
+      requires_human_intervention: rules.some((r) => ['unresolved', 'needs_review'].includes(r.association_status)) || rules.some((r) => ['appointment', 'deadline'].includes(r.kind) && !(r.at_local || r.date && r.time)),
       requires_admin_confirmation: rules.some((r) => ['unresolved', 'needs_review'].includes(r.association_status))
     };
   }
@@ -343,8 +351,11 @@
       const titleItem = titleIndex >= 0 ? itemsOfLine(source[titleIndex]).find((item) => /\bMANIFESTO\b/.test(fold(item.text))) : null;
       const nearby = titleIndex >= 0 ? source.slice(titleIndex, titleIndex + 5).flatMap((line) => itemsOfLine(line).map((item) => ({ item, y: Number(line.y) }))) : [];
       const titleY = titleIndex >= 0 ? Number(source[titleIndex].y) : NaN;
-      const candidate = nearby.find(({ item, y }) => Number(item.x) >= Number(titleItem?.x || 0) - 30 && Math.abs(y - titleY) <= 30 && /^\d{3,15}$/.test(clean(item.text)));
-      if (candidate) header.manifest_number = clean(candidate.item.text);
+      const candidate = nearby.find(({ item, y }) => Number(item.x) >= Number(titleItem?.x || 0) - 30 && Math.abs(y - titleY) <= 30 && (/^\d{3,15}$/.test(clean(item.text)) || /^N(?:[º°.]|UMERO)?\s*[:#-]?\s*\d{3,15}$/i.test(clean(item.text))));
+      if (candidate) {
+        const candidateText = clean(candidate.item.text);
+        header.manifest_number = candidateText.match(/(?:^|\b)N(?:[º°.]|UMERO)?\s*[:#-]?\s*(\d{3,15})\b/i)?.[1] || candidateText;
+      }
     }
     const driver = flat.match(/\b(?:MOTORISTA|CONDUTOR)\s*[:#-]\s*([^\n|]{3,100}?)(?=\s+(?:PLACA|VE[IÍ]CULO|FRETE|OBSERVA[CÇ][AÃ]O)|$)/i);
     if (driver) header.driver_name = clean(driver[1]);
@@ -513,23 +524,64 @@
   }
 
   function matchOrderRestrictions(parsed, deliveries) {
-    const entries = deliveries || [];
+    const entries = Array.isArray(deliveries) ? deliveries : [];
+    const normalizeInvoice = (value) => clean(value).replace(/^0+/, '') || '0';
     return (parsed?.rules || []).map((rule) => {
-      if (!['order', 'all_except_order', 'unresolved'].includes(rule.scope) || !rule.order_number && !rule.excluded_order_number) return { ...rule };
-      const reference = rule.order_number || rule.excluded_order_number;
-      const matches = entries.map((item, index) => ({ item, index })).filter(({ item }) => clean(item.order_number) === clean(reference) && item.order_number_source === 'document_explicit');
-      if (matches.length !== 1) return { ...rule, linked_invoice_numbers: [], excluded_invoice_number: null, association_status: 'unresolved', requires_admin_confirmation: true };
-      const matchedInvoice = String(matches[0].item.invoice_number || '');
-      const linked = rule.scope === 'all_except_order'
-        ? entries.filter((_, index) => index !== matches[0].index).map((item) => String(item.invoice_number || ''))
-        : [matchedInvoice];
-      return {
-        ...rule,
-        linked_invoice_numbers: linked,
-        excluded_invoice_number: rule.scope === 'all_except_order' ? matchedInvoice : null,
-        association_status: 'matched_from_document',
-        requires_admin_confirmation: false
-      };
+      if (!['appointment', 'deadline'].includes(rule.kind)) return { ...rule };
+      const reference = rule.order_number || rule.excluded_order_number || null;
+      const invoiceReference = rule.invoice_number ? normalizeInvoice(rule.invoice_number) : null;
+      const orderMatches = reference ? entries.map((item, index) => ({ item, index }))
+        .filter(({ item }) => item?.order_number_source === 'document_explicit' && clean(item.order_number) === clean(reference)) : [];
+      const invoiceMatches = invoiceReference ? entries.map((item, index) => ({ item, index }))
+        .filter(({ item }) => normalizeInvoice(item?.invoice_number) === invoiceReference) : [];
+      let match = null;
+      let basis = '';
+      if (orderMatches.length === 1) {
+        match = orderMatches[0];
+        basis = 'document_order';
+      }
+      if (invoiceMatches.length === 1) {
+        const invoiceMatch = invoiceMatches[0];
+        const documentedOrder = clean(invoiceMatch.item?.order_number);
+        if (match && match.index !== invoiceMatch.index) match = null;
+        else if (reference && invoiceMatch.item?.order_number_source === 'document_explicit' && documentedOrder !== clean(reference)) match = null;
+        else {
+          match = invoiceMatch;
+          basis = reference && invoiceMatch.item?.order_number_source === 'document_explicit' ? 'document_order_and_invoice' : 'document_invoice_number';
+        }
+      }
+      if (!reference && !invoiceReference && rule.kind === 'appointment' && entries.length === 1) {
+        match = { item: entries[0], index: 0 };
+        basis = 'single_invoice_manifest';
+      }
+      const conflictingReferences = (orderMatches.length === 1 && invoiceMatches.length === 1 && orderMatches[0].index !== invoiceMatches[0].index) ||
+        Boolean(reference && invoiceMatches.length === 1 && invoiceMatches[0].item?.order_number_source === 'document_explicit' && clean(invoiceMatches[0].item?.order_number) !== clean(reference));
+      const ambiguous = orderMatches.length > 1 || invoiceMatches.length > 1 || conflictingReferences;
+      if (match && !ambiguous) {
+        const scope = rule.kind === 'appointment' ? 'order' : 'all_except_order';
+        const matchedInvoice = String(match.item.invoice_number || '');
+        const linked = scope === 'all_except_order'
+          ? entries.filter((_, index) => index !== match.index).map((item) => String(item.invoice_number || ''))
+          : [matchedInvoice];
+        return {
+          ...rule,
+          scope,
+          target_index: match.index,
+          matched_invoice_index: match.index,
+          linked_invoice_numbers: linked,
+          excluded_invoice_number: scope === 'all_except_order' ? matchedInvoice : null,
+          association_status: 'matched_from_document',
+          association_source: 'document',
+          association_basis: basis,
+          requires_human_intervention: false,
+          requires_admin_confirmation: false
+        };
+      }
+      if (rule.kind === 'deadline' && rule.scope === 'manifesto' && !reference && !invoiceReference) {
+        return { ...rule, target_index: null, association_status: 'matched_from_document', association_source: 'document', association_basis: 'manifest_scope', requires_human_intervention: !(rule.date && rule.time), requires_admin_confirmation: false };
+      }
+      const reason = ambiguous ? 'A observação ou o PDF contém referências conflitantes ou repetidas.' : reference || invoiceReference ? 'Não foi encontrada uma correspondência documental única para o pedido ou a NF.' : 'A observação não identifica qual NF recebe o compromisso.';
+      return { ...rule, scope: rule.kind === 'deadline' && rule.scope === 'manifesto' ? 'manifesto' : 'unresolved', target_index: null, matched_invoice_index: null, linked_invoice_numbers: [], excluded_invoice_number: null, association_status: 'unresolved', association_source: null, association_basis: null, association_reason: reason, requires_human_intervention: true, requires_admin_confirmation: true };
     });
   }
 
@@ -976,15 +1028,31 @@
     if (!restriction || restriction.obrigatoria !== true) return true;
     const scope = String(restriction.escopo || '');
     if (restriction.tipo === 'appointment') {
-      return scope === 'order' && restriction.associacao_status === 'confirmed' &&
-        Boolean(restriction.manifesto_entrega_id) && Boolean(String(restriction.referencia_pedido || '').trim());
+      return scope === 'order' && ['confirmed', 'matched_from_document'].includes(restriction.associacao_status) &&
+        Boolean(restriction.manifesto_entrega_id);
     }
     if (restriction.tipo === 'deadline') {
-      return scope === 'all_except_order' && restriction.associacao_status === 'confirmed' &&
-        Boolean(restriction.manifesto_entrega_id) && Boolean(String(restriction.referencia_pedido || '').trim());
+      if (scope === 'manifesto') return restriction.associacao_status === 'matched_from_document' && !restriction.manifesto_entrega_id;
+      return scope === 'all_except_order' && ['confirmed', 'matched_from_document'].includes(restriction.associacao_status) &&
+        Boolean(restriction.manifesto_entrega_id);
     }
     return scope === 'manifesto';
   }
 
-  return Object.freeze({ fold, clean, manifestRouteLocation, externalNavigationUrl, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, extractOcrManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid });
+  function documentRestrictionEvidenceMatches(restriction, evidence, deliveries) {
+    if (!restriction || restriction.associacao_status !== 'matched_from_document' || restriction.association_source !== 'document') return false;
+    const allowedBases = new Set(['document_order', 'document_invoice_number', 'document_order_and_invoice', 'single_invoice_manifest', 'manifest_scope']);
+    if (!allowedBases.has(String(restriction.association_basis || '')) || !String(evidence || '').trim()) return false;
+    const candidates = matchOrderRestrictions(parseOperationalNotes(evidence), deliveries);
+    return candidates.some((candidate) => candidate.kind === restriction.tipo &&
+      candidate.association_status === 'matched_from_document' &&
+      candidate.association_source === 'document' &&
+      candidate.association_basis === restriction.association_basis &&
+      candidate.scope === restriction.escopo &&
+      (restriction.target_index === null || restriction.target_index === undefined
+        ? candidate.target_index === null
+        : candidate.target_index === restriction.target_index));
+  }
+
+  return Object.freeze({ fold, clean, manifestRouteLocation, externalNavigationUrl, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, extractOcrManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid, documentRestrictionEvidenceMatches });
 });
