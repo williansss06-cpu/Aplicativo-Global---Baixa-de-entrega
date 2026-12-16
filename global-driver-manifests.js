@@ -48,7 +48,7 @@
   };
   const checkUiOperation = (body) => {
     const profile=legacy.perfil?.perfil;
-    if(body instanceof FormData){requireUiPermission('manifestos.import_pdf');return;}
+    if(body instanceof FormData){requireUiPermission('manifestos.import_pdf');requireAnyUiPermission(['manifestos.create','manifestos.edit']);return;}
     const action=String(body?.action||'');
     const direct={
       'start-manifest':'rotaIntegrada.start','complete-manifest':'rotaIntegrada.complete',
@@ -141,7 +141,7 @@
       const button = document.createElement('button'); button.id='gdMobileRouteMonitor'; button.dataset.screen='monitoramento'; button.className='adm'; button.innerHTML='<b>📍</b>Rotas'; button.addEventListener('click', () => legacy.show('monitoramento', button)); mobile.append(button);
     }
     const createButton=document.getElementById('gdNew');
-    if(createButton)createButton.hidden=!(legacy.hasPermission?.('manifestos.create')&&legacy.hasPermission?.('manifestos.import_pdf')&&legacy.hasPermission?.('manifestos.edit')&&legacy.hasPermission?.('config.view'));
+    if(createButton)createButton.hidden=!(legacy.hasPermission?.('manifestos.create')&&legacy.hasPermission?.('manifestos.import_pdf'));
     const configLink=document.querySelector('[data-gd-open-config]');if(configLink)configLink.hidden=!legacy.hasPermission?.('config.view');
   };
   const openPage = (id, button) => {
@@ -175,8 +175,7 @@
   const newForm = () => ({ id:uuid(), status:'draft', manifest_number:'', issue_date:'', driver_id:'', driver_name:'', vehicle_plate:'', vehicle_type:'', freight_number:'', origin_address:state.operationalSettings?.default_origin_address || DEFAULT_ORIGIN_ADDRESS, departure_at:'', max_shift_minutes:settingValue('max_shift_minutes'), max_continuous_drive_minutes:settingValue('max_continuous_drive_minutes'), break_minutes:settingValue('break_minutes'), safety_buffer_minutes:settingValue('safety_buffer_minutes'), duty_confirmed:false, vehicle_confirmed:false, checklist_confirmed:false, review_confirmed:false, total_volumes:'', real_weight_kg:'', taxed_weight_kg:'', total_invoice_value:'', original_observations:'', parsed_header:{} });
   const OPERATIONAL_COLUMNS = 'id,default_origin_address,max_shift_minutes,max_continuous_drive_minutes,break_minutes,average_service_minutes,safety_buffer_minutes,gps_stale_minutes,risk_warning_minutes,delay_tolerance_minutes,updated_at';
   const loadOperationalSettings = async () => {
-    if (legacy.perfil?.perfil !== 'admin') return null;
-    requireUiPermission('config.view');
+    if(!legacy.hasPermission?.('config.view'))requireAnyUiPermission(['manifestos.create','manifestos.edit']);
     if (state.settingsLoaded) { renderOperationalConfig(); return state.operationalSettings; }
     if (state.settingsLoading) return state.settingsLoading;
     state.settingsLoading = (async () => {
@@ -198,7 +197,7 @@
   };
   const renderOperationalConfig = () => {
     const page = document.getElementById('config');
-    if (!page || legacy.perfil?.perfil !== 'admin') return;
+    if (!page || legacy.perfil?.perfil !== 'admin' || !legacy.hasPermission?.('config.view')) return;
     let root = document.getElementById('gdOperationalConfig');
     if (!root) { root = document.createElement('div'); root.id='gdOperationalConfig'; page.append(root); }
     const s = state.operationalSettings || {};
@@ -772,13 +771,12 @@
     state.file=null;state.fileHash=''; await renderEditor(); if(state.route)renderRoute(state.route,state.routeId);showMessage(`Manifesto ${data.manifest.numero_manifesto} carregado.`);
   };
   const newManifest = async () => {
-    if(!legacy.hasPermission?.('manifestos.import_pdf')||!legacy.hasPermission?.('manifestos.create')||!legacy.hasPermission?.('manifestos.edit')) throw new Error('Ação não autorizada para importar e planejar manifestos.');
-    requireUiPermission('config.view');
-    await loadOperationalSettings();
-    if(!state.settingsLoaded) throw new Error('Confirme as configurações operacionais antes de importar.');
+    requireUiPermission('manifestos.import_pdf');
+    requireUiPermission('manifestos.create');
+    if(!state.settingsLoaded) await loadOperationalSettings().catch(()=>null);
     const files=document.createElement('input'); files.type='file';files.accept='application/pdf,.pdf';files.onchange=async()=>{try{await parsePdf(files.files?.[0]);}catch(e){showError(e);}};files.click();
   };
-  const openPageHandler = (id) => { document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'||id==='gdMonitor'); if(id==='manifestos'&&legacy.perfil?.perfil==='admin'){if(legacy.hasPermission?.('config.view'))loadOperationalSettings().then(loadAdminData).catch(showError);else loadAdminData().catch(showError);} if(id==='config'&&legacy.perfil?.perfil==='admin'&&legacy.hasPermission?.('config.view'))loadOperationalSettings().catch(showError); if(id==='gdMonitor'&&legacy.hasScreenAccess?.('gdMonitor')){if(legacy.perfil?.perfil==='admin'){ensureMessageRealtime();if(legacy.hasPermission?.('config.view'))loadOperationalSettings().catch(()=>{});}loadMonitoring().then(()=>{if(legacy.perfil?.perfil==='admin')recoverPendingMessages(true);}).catch(showError);} };
+  const openPageHandler = (id) => { document.querySelector('#app main')?.classList.toggle('gd-fullwidth',id==='manifestos'||id==='gdMonitor'); if(id==='manifestos'&&legacy.hasScreenAccess?.('manifestos')){if(legacy.perfil?.perfil==='admin'&&legacy.hasPermission?.('config.view'))loadOperationalSettings().then(loadAdminData).catch(showError);else loadAdminData().catch(showError);} if(id==='config'&&legacy.perfil?.perfil==='admin'&&legacy.hasPermission?.('config.view'))loadOperationalSettings().catch(showError); if(id==='gdMonitor'&&legacy.hasScreenAccess?.('gdMonitor')){if(legacy.perfil?.perfil==='admin'){ensureMessageRealtime();if(legacy.hasPermission?.('config.view'))loadOperationalSettings().catch(()=>{});}loadMonitoring().then(()=>{if(legacy.perfil?.perfil==='admin')recoverPendingMessages(true);}).catch(showError);} };
 
   // Driver manifesto navigation: one persistent trip per manifesto; legacy deliveries remain for avulsos only.
   const manifestStatusLabel=(value)=>({released:'Disponível',in_progress:'Em andamento',completed:'Concluído',planned:'Planejado',draft:'Rascunho',cancelled:'Cancelado'}[value]||'Disponível');
