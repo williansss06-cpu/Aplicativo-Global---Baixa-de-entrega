@@ -46,6 +46,7 @@
   const requireAnyUiPermission = (codes) => {
     if (!codes.some((code)=>legacy.hasPermission?.(code))) throw new Error('Ação não autorizada. Nenhuma permissão compatível foi concedida.');
   };
+  const canDeleteDraft = () => legacy.perfil?.perfil === 'admin' && legacy.hasPermission?.('manifestos.delete_draft') === true;
   const checkUiOperation = (body) => {
     const profile=legacy.perfil?.perfil;
     if(body instanceof FormData){requireUiPermission('manifestos.import_pdf');requireAnyUiPermission(['manifestos.create','manifestos.edit']);return;}
@@ -409,7 +410,7 @@
     const drivers=(legacy.motoristas||[]).map((d)=>`<option value="${esc(d.user_id)}" ${d.user_id===state.form.driver_id?'selected':''}>${esc(d.nome||d.email||d.user_id)}</option>`).join('');
     const pdfPreview=state.fileUrl||state.form.pdf_signed_url;
     const settingsComplete=['max_shift_minutes','max_continuous_drive_minutes','break_minutes','safety_buffer_minutes'].every((key)=>state.form[key]!==null&&state.form[key]!==undefined&&state.form[key]!=='')&&state.invoices.every((invoice)=>invoice.service_minutes!==null&&invoice.service_minutes!==undefined&&invoice.service_minutes!=='');
-    target.innerHTML=`<div class="gd-toolbar gd-editor-title"><h2>${state.file?'Conferir importação':state.active?'Manifesto '+esc(state.form.manifest_number||''):'Novo manifesto'}</h2><button id="gdCloseEditor" class="gd-smallbtn">Fechar</button></div>
+    target.innerHTML=`<div class="gd-toolbar gd-editor-title"><h2>${state.file?'Conferir importação':state.active?'Manifesto '+esc(state.form.manifest_number||''):'Novo manifesto'}</h2>${state.form.status==='draft'&&state.active&&canDeleteDraft()?'<button id="gdDeleteActiveDraft" type="button" class="btn danger">Excluir rascunho</button>':''}<button id="gdCloseEditor" class="gd-smallbtn">Fechar</button></div>
       ${!settingsComplete?'<div class="gd-alert">Alguns parâmetros operacionais ainda não estão cadastrados. O rascunho poderá ser salvo, mas a liberação aguardará o cadastro em <a href="#config" data-gd-open-config>Configurações</a>.</div>':''}
       ${!String(state.form.origin_address||'').trim()?'<div class="gd-alert">A origem está pendente. O rascunho pode ser salvo; confirme o ponto real de saída antes do cálculo. O endereço padrão não será aplicado retroativamente.</div>':''}
       ${state.form.parsed_header?.warnings?.length?`<div class="gd-alert">${state.form.parsed_header.warnings.map(esc).join('<br>')}</div>`:''}
@@ -450,6 +451,7 @@
     });
     if(state.completionBusy)setEditorBusy(true);
     target.querySelector('#gdCloseEditor').addEventListener('click',()=>{state.form=null;state.file=null;if(state.fileUrl)URL.revokeObjectURL(state.fileUrl);state.fileUrl='';target.innerHTML='<div class="gd-empty">Importe um manifesto em PDF ou abra um existente.</div>';});
+    target.querySelector('#gdDeleteActiveDraft')?.addEventListener('click',(event)=>deleteDraft(state.active,event.currentTarget));
     target.querySelectorAll('[data-gd-open-config]').forEach((a)=>a.addEventListener('click',(event)=>{event.preventDefault();openPage('config');}));
     target.querySelectorAll('[data-gd-field]').forEach((el)=>{const update=()=>{state.form[el.dataset.gdField]=el.value;if(el.dataset.gdField==='driver_id'){const driver=(legacy.motoristas||[]).find((item)=>item.user_id===el.value);state.form.driver_name=driver?.nome||driver?.email||null;}invalidateReleaseConfirmation();};el.addEventListener('input',update);el.addEventListener('change',update);});
     target.querySelectorAll('[data-gd-invoice-field]').forEach((el)=>{const update=()=>{const invoice=state.invoices[Number(el.dataset.gdInvoice)];if(invoice)invoice[el.dataset.gdInvoiceField]=el.value;invalidateReleaseConfirmation();};el.addEventListener('input',update);el.addEventListener('change',update);});
@@ -718,8 +720,8 @@
     el.innerHTML=`<div><span>Rascunhos</span><b>${statuses.draft||0}</b></div><div><span>Planejados</span><b>${statuses.planned||0}</b></div><div><span>Em andamento</span><b>${(statuses.released||0)+(statuses.in_progress||0)}</b></div><div><span>Concluídos</span><b>${statuses.completed||0}</b></div><div><span>Aprovação/alerta</span><b>${state.pending.length}</b></div>`;
   };
   const deleteDraft = async (id, button) => {
-    requireUiPermission('manifestos.delete_draft');
-    const manifest=state.manifests.find((item)=>item.id===id);
+    if(!canDeleteDraft()){showError(new Error('Somente Administrador pode excluir rascunhos.'));return;}
+    const manifest=state.manifests.find((item)=>String(item.id)===String(id))||(String(state.activeDetail?.manifest?.id)===String(id)?state.activeDetail.manifest:null);
     if(!manifest||manifest.status!=='draft'){showError(new Error('Apenas rascunhos elegíveis podem ser excluídos.'));return;}
     if(!confirm(`Excluir definitivamente o rascunho do manifesto ${manifest.numero_manifesto} e seu PDF original? As confirmações administrativas serão mantidas em auditoria. Esta ação não pode ser desfeita.`))return;
     button.disabled=true;button.textContent='Excluindo…';
@@ -743,7 +745,7 @@
   const renderAdminList = () => {
     const el=document.getElementById('gdManifestList'); if(!el)return;
     if(!state.manifests.length){el.innerHTML='<div class="gd-empty">Nenhum manifesto importado.</div>';return;}
-    el.innerHTML=state.manifests.map((m)=>`<div class="gd-manifest-row"><button type="button" class="btn ghost" data-gd-open="${esc(m.id)}"><b>${esc(m.numero_manifesto)}</b> · ${esc(m.motorista_nome||'Motorista não selecionado')}<br><small>${esc(m.status)} · emissão ${esc(m.data_emissao||'—')} · ${esc(m.versao_rota||0)} versão(s)</small></button>${m.status==='draft'&&legacy.hasPermission?.('manifestos.delete_draft')?`<button type="button" class="btn danger" data-gd-delete-draft="${esc(m.id)}" aria-label="Excluir rascunho do manifesto ${esc(m.numero_manifesto)}">Excluir rascunho</button>`:''}</div>`).join('');
+    el.innerHTML=state.manifests.map((m)=>`<div class="gd-manifest-row"><button type="button" class="btn ghost" data-gd-open="${esc(m.id)}"><b>${esc(m.numero_manifesto)}</b> · ${esc(m.motorista_nome||'Motorista não selecionado')}<br><small>${esc(m.status)} · emissão ${esc(m.data_emissao||'—')} · ${esc(m.versao_rota||0)} versão(s)</small></button>${m.status==='draft'&&canDeleteDraft()?`<button type="button" class="btn danger" data-gd-delete-draft="${esc(m.id)}" aria-label="Excluir rascunho do manifesto ${esc(m.numero_manifesto)}">Excluir rascunho</button>`:''}</div>`).join('');
     el.querySelectorAll('[data-gd-open]').forEach((b)=>b.addEventListener('click',()=>loadManifest(b.dataset.gdOpen).catch(showError)));
     el.querySelectorAll('[data-gd-delete-draft]').forEach((b)=>b.addEventListener('click',()=>deleteDraft(b.dataset.gdDeleteDraft,b)));
   };

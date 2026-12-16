@@ -11,8 +11,12 @@ const initialMigration = fs.readFileSync(path.join(root, 'supabase/migrations/20
 const preservationMigration = fs.readFileSync(path.join(root, 'supabase/migrations/20261201181046_global_driver_preserve_restrictions_on_draft_delete.sql'), 'utf8');
 const migration = `${initialMigration}\n${preservationMigration}`;
 
-test('botão de exclusão só é renderizado para draft e explica a preservação da auditoria', () => {
-  assert.match(ui, /m\.status==='draft'&&legacy\.hasPermission\?\.\('manifestos\.delete_draft'\)\?`<button[^`]*data-gd-delete-draft=/);
+test('botão de exclusão aparece na lista e no editor aberto somente para Administrador com grant', () => {
+  assert.match(ui, /const canDeleteDraft = \(\) => legacy\.perfil\?\.perfil === 'admin' && legacy\.hasPermission\?\.\('manifestos\.delete_draft'\) === true;/);
+  assert.match(ui, /m\.status==='draft'&&canDeleteDraft\(\)\?`<button[^`]*data-gd-delete-draft=/);
+  assert.match(ui, /state\.form\.status==='draft'&&state\.active&&canDeleteDraft\(\)\?'<button id="gdDeleteActiveDraft"/);
+  assert.match(ui, /target\.querySelector\('#gdDeleteActiveDraft'\)\?\.addEventListener\('click',\(event\)=>deleteDraft\(state\.active,event\.currentTarget\)\)/);
+  assert.match(ui, /if\(!canDeleteDraft\(\)\)\{showError\(new Error\('Somente Administrador pode excluir rascunhos\.'\)\);return;\}/);
   assert.match(ui, /Excluir definitivamente o rascunho do manifesto/);
   assert.match(ui, /confirmações administrativas serão mantidas em auditoria/);
   assert.match(ui, /rpc\('global_manifesto_excluir_rascunho',\{p_manifesto:id\}\)/);
