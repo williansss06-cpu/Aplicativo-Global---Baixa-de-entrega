@@ -290,11 +290,10 @@ body.nav-screen{overflow:hidden!important}
  </div>
 </div>
 
-<script src="./local-config.js"></script>
 <script>
-const SB_URL=window.GLOBAL_DRIVER_LOCAL_CONFIG?.url||'', SB_KEY=window.GLOBAL_DRIVER_LOCAL_CONFIG?.anonKey||'';
-if(!SB_URL||!SB_KEY||!/^http:\/\/(127\.0\.0\.1|localhost):\d+/.test(SB_URL)){throw new Error('Configuração local ausente ou inválida. Execute scripts/Start-Local.ps1.');}
+const SB_URL='https://gdlgceoliupjinkgunxe.supabase.co', SB_KEY='sb_publishable_CG8-Cflr7Wk0QyMJJyKwdw_GmYQ3FFn';
 const sb=supabase.createClient(SB_URL,SB_KEY);
+
 const fotoComprovante=document.getElementById("fotoComprovante");
 let perfil=null, coords=null, entregasCache=[], entregaEmBaixa=null, motoristasCache=[], permissionCodes=new Set(), permissionCatalog=[], permissionCatalogAdmin=[], userAccessRows=new Map(), accessModalTarget=null, accessReturnFocus=null, accountStatusTimer=null, accountStatusCheck=false;
 let accountStatusListenerInstalled=false;
