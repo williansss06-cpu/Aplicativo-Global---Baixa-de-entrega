@@ -567,7 +567,7 @@ async function salvarEntrega(){
 async function carregarDashboard(){
  const notice=document.getElementById('dashboardScopeNotice'),hasDeliveryAccess=permissionCodes.has('entregas.view'),isAdmin=perfil?.perfil==='admin';
  const setMetric=(id,value)=>{const el=document.getElementById(id);if(el)el.textContent=value};
- if(!isAdmin){notice.hidden=false;notice.textContent=hasDeliveryAccess?'Visão limitada: o Dashboard exibe somente entregas dentro do escopo autorizado para sua conta. Entregas de outros motoristas não são exibidas.':'Dashboard liberado, mas a permissão Entregas não foi concedida; nenhum registro de entrega será consultado.';for(const id of ['kEnt','kHoje','kGps'])setMetric(id,'—');}
+ if(!isAdmin){notice.hidden=false;notice.textContent=hasDeliveryAccess?'O Dashboard exibe as entregas autorizadas pela matriz de permissões; motoristas consultam somente suas próprias entregas.':'Dashboard liberado, mas a permissão Entregas não foi concedida; nenhum registro de entrega será consultado.';for(const id of ['kEnt','kHoje','kGps'])setMetric(id,'—');}
  else{notice.hidden=true;notice.textContent='';}
  if(!permissionCodes.has('motoristas.view'))setMetric('kMot','—');else await carregarUsuarios();
  if(!hasDeliveryAccess){setMetric('kEnt','—');setMetric('kHoje','—');setMetric('kGps','—');document.getElementById('recentes').innerHTML='<tr><td colspan="6">A permissão Entregas não foi concedida. Nenhum registro foi consultado.</td></tr>';return;}
@@ -575,7 +575,7 @@ async function carregarDashboard(){
 }
 async function carregarEntregas(){
  let q=sb.from('global_entregas').select('*').order('created_at',{ascending:false});
- if(perfil?.perfil!=='admin')q=q.eq('motorista_id',perfil.user_id);
+ if(perfil?.perfil==='motorista')q=q.eq('motorista_id',perfil.user_id);
  const {data,error}=await q;
  if(error){console.error(error);document.getElementById('listaEntregas').innerHTML='<tr><td colspan="7">Erro ao carregar: '+esc(error.message)+'</td></tr>';if(permissionCodes.has('dashboard.view')&&permissionCodes.has('entregas.view')){const notice=document.getElementById('dashboardScopeNotice');if(notice&&!notice.hidden)notice.textContent='Não foi possível carregar as entregas dentro do escopo autorizado para sua conta.';document.getElementById('recentes').innerHTML='<tr><td colspan="6">Não foi possível carregar os dados do Dashboard.</td></tr>';}return;}
  entregasCache=data||[];renderEntregas();
@@ -585,7 +585,7 @@ async function carregarEntregas(){
   kHoje.textContent=entregasCache.filter(x=>String(x.entregue_em||'').slice(0,10)===hoje).length;
   kGps.textContent=entregasCache.filter(x=>x.latitude!=null).length;
   const rows=entregasCache.slice(0,8).map(row).join('');
-  const emptyMessage=perfil?.perfil==='admin'?'Nenhuma entrega encontrada.':'Nenhuma entrega está disponível no escopo desta conta. Entregas de outros motoristas permanecem ocultas.';
+  const emptyMessage=perfil?.perfil==='motorista'?'Nenhuma entrega está disponível para este motorista.':'Nenhuma entrega encontrada no escopo autorizado.';
   document.getElementById('recentes').innerHTML=rows||`<tr><td colspan="6">${emptyMessage}</td></tr>`;
  }
 }
@@ -751,7 +751,7 @@ window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get m
 (async()=>{let {data}=await sb.auth.getSession();if(data.session)await iniciar(data.session.user)})();
 </script>
 <script src="global-driver-core.js?v=appointment-informational-only-20261217"></script>
-<script src="global-driver-manifests.js?v=appointment-informational-only-20261217"></script>
+<script src="global-driver-manifests.js?v=operational-visibility-20261217"></script>
 
 <script>
 (() => {

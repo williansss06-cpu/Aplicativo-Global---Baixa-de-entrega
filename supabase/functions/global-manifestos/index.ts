@@ -161,10 +161,15 @@ async function loadManifest(db: any, id: string) {
   return data;
 }
 
-async function authorizeManifest(db: any, profile: any, id: string) {
+async function authorizeManifest(db: any, profile: any, id: string, operationalRead = false) {
   if (!uuid(id)) throw Object.assign(new Error("Identificador inválido"), { status: 400 });
   const manifest = await loadManifest(db, id);
   const planningStatus = ["draft", "planned"].includes(manifest.status);
+  // The operations screen may read released/history manifests; write operations keep their existing scope.
+  if (operationalRead && profile.perfil === "rastreamento" && ["released", "in_progress", "completed"].includes(manifest.status)) {
+    requirePermission(profile, "manifestos.view");
+    return manifest;
+  }
   const collaborativePlanning = profile.perfil !== "admin" && profile.perfil !== "motorista" && planningStatus;
   const ownPlanning = planningStatus && String(manifest.criado_por || "") === String(profile.user_id || "");
   if (collaborativePlanning || (profile.perfil !== "admin" && ownPlanning)) {
@@ -1019,9 +1024,8 @@ Deno.serve(async (req: Request) => {
       const offset = Math.min(100_000, Math.max(0, Number.isInteger(Number(body.offset)) ? Number(body.offset) : 0));
       let query = db.from("global_manifestos").select(columns).order("criado_em", { ascending: false }).range(offset, offset + pageLimit);
       if (profile.perfil === "motorista") {
-        const ownDraftFilter = profile.permission_codes.includes("manifestos.view") ? `,and(criado_por.eq.${user.id},status.eq.draft)` : "";
-        query = query.or(`and(motorista_id.eq.${user.id},status.in.(released,in_progress,completed))${ownDraftFilter}`);
-      } else if (profile.perfil !== "admin") query = query.in("status", ["draft", "planned"]);
+        query = query.eq("motorista_id", user.id).in("status", ["released", "in_progress", "completed"]);
+      } else if (profile.perfil === "rastreamento") query = query.in("status", ["draft", "planned", "released", "in_progress", "completed"]);
       const { data, error } = await query;
       if (error) throw Object.assign(new Error("Falha ao listar manifestos"), { status: 500 });
       const pendingLimit = Math.min(250, Math.max(1, Number.isInteger(Number(body.pending_limit)) ? Number(body.pending_limit) : 250));
@@ -1069,7 +1073,7 @@ Deno.serve(async (req: Request) => {
     }
 
     if (op === "get") {
-      const manifest = await authorizeManifest(db, profile, String(body.id || ""));
+      const manifest = await authorizeManifest(db, profile, String(body.id || ""), true);
       const isAdmin = profile.perfil === "admin";
       const result = await detail(db, manifest, isAdmin, isAdmin);
       const collaborativePlanning = !isAdmin && profile.perfil !== "motorista"

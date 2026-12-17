@@ -464,13 +464,13 @@
       <div class="gd-actions">${['draft','planned'].includes(state.form.status)?`<label class="gd-release-ack"><input id="gdReleaseAck" type="checkbox" ${state.form.review_confirmed===true?'checked':''}><span>Confirmo que conferi as notas, os endereços, motorista, origem/partida, veículo, jornada e observações/restrições operacionais.</span></label><button id="gdComplete" class="btn orange" ${state.completionBusy?'disabled':''}>${state.completionBusy?'Processando…':'Salvar e liberar para o motorista'}</button>`:state.form.status==='released'&&!state.form.started_at?`<button id="gdRecalculateRoute" class="btn ghost" ${state.completionBusy?'disabled':''}>${state.completionBusy?'Processando…':'Recalcular rota'}</button><span class="gd-muted">A rota só pode ser recalculada antes do início do manifesto.</span>`:`<span class="gd-tag ok">Manifesto já iniciado ou concluído</span>`}</div>
       <div id="gdEditorMessage" class="gd-statusline" role="status"></div><div id="gdRouteResult"></div>`;
     const existingManifest=state.manifests.some((item)=>String(item.id)===String(state.form.id));
-    const canEdit=legacy.hasPermission?.(existingManifest?'manifestos.edit':'manifestos.create')===true;
+    const canEdit=legacy.hasPermission?.(existingManifest?'manifestos.edit':'manifestos.create')===true && (legacy.perfil?.perfil==='admin'||['draft','planned'].includes(state.form.status));
     const canRelease=legacy.hasPermission?.('manifestos.release')===true&&legacy.hasPermission?.('manifestos.edit')===true;
     target.querySelectorAll('[data-gd-field],[data-gd-invoice-field],[data-gd-invoice-extra],[data-gd-invoice-stop],[data-gd-rule-date],[data-gd-rule-time],[data-gd-rule-group],[data-gd-context-review],[data-gd-reorder-move]').forEach((field)=>{field.disabled=!canEdit;});
     for(const id of ['gdAddInvoice','gdInterpret']){const button=document.getElementById(id);if(button)button.hidden=!canEdit;}
     target.querySelectorAll('[data-gd-remove-invoice]').forEach((button)=>button.hidden=!canEdit);
     const releaseButton=document.getElementById('gdComplete');if(releaseButton)releaseButton.hidden=!(canEdit&&canRelease);
-    const recalculateButton=document.getElementById('gdRecalculateRoute');if(recalculateButton)recalculateButton.hidden=!legacy.hasPermission?.('manifestos.edit');
+    const recalculateButton=document.getElementById('gdRecalculateRoute');if(recalculateButton)recalculateButton.hidden=legacy.perfil?.perfil!=='admin'||!legacy.hasPermission?.('manifestos.edit');
     target.querySelectorAll('tr[data-gd-invoice]').forEach((tr,index)=>{
       const invoice=state.invoices[index];if(!invoice)return;
       const holder=tr.querySelector('[data-gd-invoice-extra]');
@@ -480,7 +480,7 @@
       const separate=document.createElement('option');separate.value='__new__';separate.textContent='Manter parada separada';select.append(separate);
       const groups=new Map();state.invoices.forEach((item,i)=>{if(!groups.has(item.stop_id))groups.set(item.stop_id,{invoice:item,index:i});});
       [...groups.entries()].forEach(([stopId,group],groupIndex)=>{const option=document.createElement('option');option.value=stopId;option.textContent=`Parada ${groupIndex+1} · NF ${group.invoice.invoice_number||group.index+1} · ${group.invoice.recipient||'destinatário'}`;select.append(option);});
-      select.value=invoice.stop_id;label.append(select);fields.append(label);
+      select.value=invoice.stop_id;select.disabled=!canEdit;label.append(select);fields.append(label);
     });
     if(state.completionBusy)setEditorBusy(true);
     target.querySelector('#gdCloseEditor').addEventListener('click',()=>{state.form=null;state.file=null;if(state.fileUrl)URL.revokeObjectURL(state.fileUrl);state.fileUrl='';target.innerHTML='<div class="gd-empty">Importe um manifesto em PDF ou abra um existente.</div>';});
@@ -1271,6 +1271,8 @@
     window.addEventListener('pageshow',(event)=>{if(event.persisted&&legacy.perfil?.perfil==='motorista'){state.resumeAfterForeground=true;state.resumeRequestVersion++;refreshDriver();}});
     window.addEventListener('offline',()=>{const routePage=document.getElementById('rotaIntegrada');if(routePage&&!routePage.classList.contains('hidden'))window.mensagemRota?.('Sem conexão informada pelo dispositivo. A posição salva pela central permanece válida; esta versão web não armazena pontos GPS offline.');else showMessage('Sem conexão informada pelo dispositivo. O checkpoint do manifesto foi preservado; coordenadas offline não são enfileiradas na versão web.','gd-alert');});
     window.addEventListener('online',()=>{if(legacy.perfil?.perfil==='motorista'){state.resumeAfterForeground=true;state.resumeRequestVersion++;refreshDriver();}recoverPendingMessages(true);});
+    // Fallback for a paused/missed Realtime event: refresh assigned manifests on the visible driver home only.
+    setInterval(()=>{if(legacy.perfil?.perfil==='motorista'&&document.visibilityState==='visible'&&!document.getElementById('entregas')?.classList.contains('hidden')&&!state.driverBusy)refreshDriver();},20000);
   };
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else install();
 
