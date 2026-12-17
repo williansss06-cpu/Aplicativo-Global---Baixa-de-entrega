@@ -4,15 +4,40 @@ on:
   push:
     branches:
       - feat/global-driver-control-tower
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  deploy-corrected-from-existing-environment:
+    if: github.event_name == 'workflow_dispatch'
+    environment: github-pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the validated correction commit
+        uses: actions/checkout@v4
+        with:
+          ref: 2b3298fb0193c39859ea44e093edc9b168fc83b5
+
+      - name: Install Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: 3.6.0
+
+      - name: Deploy corrected bundle with JWT verification enabled
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: gdlgceoliupjinkgunxe
+        run: scripts/deploy-global-manifestos.sh corrected
+
   deploy:
     if: >-
-      contains(github.event.head_commit.message, '[deploy-global-manifestos-v8]') ||
-      contains(github.event.head_commit.message, '[deploy-global-manifestos-corrected]')
+      github.event_name == 'push' && (
+        contains(github.event.head_commit.message, '[deploy-global-manifestos-v8]') ||
+        contains(github.event.head_commit.message, '[deploy-global-manifestos-corrected]')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
