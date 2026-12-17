@@ -143,7 +143,7 @@ test('risco de ETA e disponibilidade GPS são estados independentes', () => {
   const eta = new Date(now + 15 * 60 * 1000).toISOString();
   const detail = {
     manifest: { id: 'manifest-1', status: 'in_progress' },
-    stops: [{ id: 'stop-1', janela_fim: deadline }],
+    stops: [{ id: 'stop-1', prazo_ate: deadline }],
     invoices: [{ entrega_id: 'delivery-1', parada_id: 'stop-1', delivery_status: 'pending' }],
     routes: [{ status: 'active', fonte: 'google_routes_api', metricas: { validation_status: 'validated' }, sequencia: ['stop-1'], chegadas: [{ stop_id: 'stop-1', arrival_at: eta }] }]
   };
@@ -159,5 +159,5 @@ test('captura e envio de GPS também rejeitam coordenadas não utilizáveis', ()
   assert.match(indexSource, /function pontoCoordenadoValido\(latitude,longitude\)/);
   assert.match(indexSource, /const ponto=pontoCoordenadoValido\(p\?\.coords\?\.latitude,p\?\.coords\?\.longitude\)/);
   assert.match(indexSource, /const origem=pontoCoordenadoValido\(p\.coords\.latitude,p\.coords\.longitude\)/);
-  assert.match(indexSource, /global-driver-manifests\.js\?v=permission-matrix-20261215/);
+  assert.match(indexSource, /global-driver-manifests\.js\?v=appointment-informational-only-20261217/);
 });

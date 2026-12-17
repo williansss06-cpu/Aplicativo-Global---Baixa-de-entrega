@@ -268,8 +268,8 @@ function normalizeStops(detailData: any) {
       address: [s.endereco, s.cidade, s.uf, "Brasil"].filter(Boolean).join(", "),
       ...(location ? { location } : {}),
       service_minutes: s.minutos_atendimento,
-      window_start: s.janela_inicio,
-      window_end: s.janela_fim,
+      window_start: null,
+      window_end: null,
       deadline_at: s.prazo_ate,
       rest_allowed: s.parada_descanso_permitida,
     };
@@ -317,11 +317,12 @@ function restrictionsResolved(detailData: any) {
   const sameEpoch = (value: any, expected: number) => Number.isFinite(Date.parse(value || "")) && Date.parse(value) === expected;
 
   return restrictions.every((r: any) => {
+    if (r.tipo === "appointment") return true;
     if (!r.obrigatoria) return true;
     if (!CORE.restrictionAssociationShapeValid(r)) return false;
     if (!["confirmed", "matched_from_document", "not_applicable"].includes(r.associacao_status)) return false;
     const rule = flattenRule(r.regra);
-    if (["appointment", "deadline"].includes(r.tipo)) {
+    if (r.tipo === "deadline") {
       if (r.associacao_status === "matched_from_document" && !documentAssociationMatches(r, rule)) return false;
       if (r.associacao_status === "confirmed" && !auditConfirms(r)) return false;
     }
@@ -338,17 +339,8 @@ function restrictionsResolved(detailData: any) {
       const reference = String(r.referencia_pedido || "").trim();
       const stop = stops.find((item: any) => String(item.id) === String(target.parada_id));
       if (!stop) return false;
-      if (r.tipo === "appointment") {
-        const expected = localEpoch(rule);
-        if (expected === null || !sameEpoch(stop.janela_inicio, expected) || !sameEpoch(stop.janela_fim, expected)) return false;
-      }
       if (r.tipo === "deadline" && r.escopo === "all_except_order") {
-        const appointment = restrictions.find((item: any) => item.tipo === "appointment" &&
-          String(item.referencia_pedido || "").trim() === reference &&
-          String(item.manifesto_entrega_id || "") === String(target.id));
-        const appointmentRule = appointment ? flattenRule(appointment.regra) : {};
-        const expectedRule = { ...rule, date: rule.date || appointmentRule.date || String(appointmentRule.at_local || "").slice(0, 10) };
-        const expected = localEpoch(expectedRule);
+        const expected = localEpoch(rule);
         if (expected === null) return false;
         for (const invoice of invoices.filter((item: any) => String(item.id) !== String(target.id))) {
           const otherStop = stops.find((item: any) => String(item.id) === String(invoice.parada_id));
@@ -396,8 +388,8 @@ function provisionalRouteDocument(detailData: any, diagnostics: any) {
   const sequence = CORE.provisionalSequence(normalizeStops(detailData));
   const staleDeparture = diagnostics?.reason === "departure_time_elapsed";
   const warning = staleDeparture
-    ? "A partida informada já passou. A sequência provisória prioriza agendamentos e prazos cadastrados; atualize somente com o horário real para validar a viabilidade. Não há horários estimados."
-    : "Rota ainda não validada. A sequência provisória prioriza agendamentos e prazos cadastrados; não há horários estimados.";
+    ? "A partida informada já passou. A sequência provisória preserva a ordem registrada e considera prazos cadastrados; atualize somente com o horário real para validar a viabilidade. Não há horários estimados."
+    : "Rota ainda não validada. A sequência provisória preserva a ordem registrada e considera prazos cadastrados; não há horários estimados.";
   return {
     feasible: false,
     source: "manual_review",
@@ -597,7 +589,7 @@ async function calculate(db: any, manifest: any, detailData: any, options: any =
 
 function marginRisk(result: any, detailData: any, baseline: any) {
   if (result.blocked) return "unknown";
-  if ((result.violations || []).some((v: any) => ["appointment_missed", "deadline_missed", "shift_exceeded", "rest_not_available"].includes(v.kind))) return "mandatory_violation";
+    if ((result.violations || []).some((v: any) => ["deadline_missed", "shift_exceeded", "rest_not_available"].includes(v.kind))) return "mandatory_violation";
   const prior = new Map((baseline?.chegadas || []).map((a: any) => [a.stop_id, Date.parse(a.completion_at || a.arrival_at)]));
   const byId = new Map((detailData.stops || []).map((s: any) => [s.id, s]));
   let atRisk = false;
@@ -606,7 +598,7 @@ function marginRisk(result: any, detailData: any, baseline: any) {
     const next = Date.parse(eta.completion_at);
     if (Number.isFinite(previous as number) && next - (previous as number) > 15 * 60_000) atRisk = true;
     const stop: any = byId.get(eta.stop_id);
-    for (const boundary of [stop?.janela_fim, stop?.prazo_ate].filter(Boolean)) {
+    for (const boundary of [stop?.prazo_ate].filter(Boolean)) {
       const slack = Date.parse(boundary) - next;
       if (slack < 15 * 60_000) atRisk = true;
     }

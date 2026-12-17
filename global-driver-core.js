@@ -83,15 +83,14 @@
     const invoiceMatches = [...text.matchAll(/\b(?:NF|NOTA\s+FISCAL)\s*(?:N(?:UMERO|º|°|O)?\s*)?[:#-]?\s*(\d{1,12})\b/g)];
     const invoiceNumbers = [...new Set(invoiceMatches.map((match) => match[1]))];
     const invoiceNumber = invoiceNumbers.length === 1 ? invoiceNumbers[0] : null;
-    if (invoiceNumbers.length > 1) warnings.push('Mais de uma NF foi mencionada na observação; o compromisso precisa de revisão para evitar associação incorreta.');
 
     const appointment = text.match(/ENTREGA(?:R)?\s+(?:DIA\s+)?(\d{1,2})\/(\d{1,2})\/(\d{2,4})\s+AS\s+(\d{1,2})(?:\s*H(?:S|RS?)?|\s*:\s*(\d{2}))?/);
     let appointmentAt = null;
     if (appointment) {
       appointmentAt = parseDateTime(appointment[1], appointment[2], appointment[3], appointment[4], appointment[5] || 0);
       if (appointmentAt) {
-        rules.push({ kind: 'appointment', scope: orderNumber || invoiceNumber ? 'order' : 'unresolved', order_number: orderNumber, invoice_number: invoiceNumber, at_local: appointmentAt, required: true, association_status: 'unresolved', original_text: original });
-      } else warnings.push('A data ou hora do agendamento não pôde ser validada.');
+        rules.push({ kind: 'appointment', scope: 'informational', required: false, association_status: 'not_applicable', original_text: original });
+      }
     }
 
     const remainingMatch = text.match(/\bDEMAIS\b.{0,60}?\b(?:ATE|AS)\s+(?:AS\s+)?(\d{1,2})(?:\s*H(?:S|RS?)?|\s*:\s*(\d{2}))/);
@@ -132,13 +131,12 @@
     return {
       original,
       order_number: orderNumber,
-      appointment_at_local: appointmentAt,
       deadline_time: deadlineMatch ? validTime(Number(deadlineMatch[1]), Number(deadlineMatch[2] || 0)) : null,
       vehicle_type: vehicleType,
       freight_number: extra ? extra[1] : null,
       rules,
       warnings,
-      requires_human_intervention: rules.some((r) => ['unresolved', 'needs_review'].includes(r.association_status)) || rules.some((r) => ['appointment', 'deadline'].includes(r.kind) && !(r.at_local || r.date && r.time)),
+      requires_human_intervention: rules.some((r) => ['unresolved', 'needs_review'].includes(r.association_status)) || rules.some((r) => r.kind === 'deadline' && !(r.at_local || r.date && r.time)),
       requires_admin_confirmation: rules.some((r) => ['unresolved', 'needs_review'].includes(r.association_status))
     };
   }
@@ -527,7 +525,8 @@
     const entries = Array.isArray(deliveries) ? deliveries : [];
     const normalizeInvoice = (value) => clean(value).replace(/^0+/, '') || '0';
     return (parsed?.rules || []).map((rule) => {
-      if (!['appointment', 'deadline'].includes(rule.kind)) return { ...rule };
+      if (rule.kind === 'appointment') return { ...rule, scope: 'informational', required: false, association_status: 'not_applicable', association_source: 'informational', association_basis: null, target_index: null, linked_invoice_numbers: [], requires_human_intervention: false, requires_admin_confirmation: false };
+      if (rule.kind !== 'deadline') return { ...rule };
       const reference = rule.order_number || rule.excluded_order_number || null;
       const invoiceReference = rule.invoice_number ? normalizeInvoice(rule.invoice_number) : null;
       const orderMatches = reference ? entries.map((item, index) => ({ item, index }))
@@ -550,15 +549,11 @@
           basis = reference && invoiceMatch.item?.order_number_source === 'document_explicit' ? 'document_order_and_invoice' : 'document_invoice_number';
         }
       }
-      if (!reference && !invoiceReference && rule.kind === 'appointment' && entries.length === 1) {
-        match = { item: entries[0], index: 0 };
-        basis = 'single_invoice_manifest';
-      }
       const conflictingReferences = (orderMatches.length === 1 && invoiceMatches.length === 1 && orderMatches[0].index !== invoiceMatches[0].index) ||
         Boolean(reference && invoiceMatches.length === 1 && invoiceMatches[0].item?.order_number_source === 'document_explicit' && clean(invoiceMatches[0].item?.order_number) !== clean(reference));
       const ambiguous = orderMatches.length > 1 || invoiceMatches.length > 1 || conflictingReferences;
       if (match && !ambiguous) {
-        const scope = rule.kind === 'appointment' ? 'order' : 'all_except_order';
+        const scope = 'all_except_order';
         const matchedInvoice = String(match.item.invoice_number || '');
         const linked = scope === 'all_except_order'
           ? entries.filter((_, index) => index !== match.index).map((item) => String(item.invoice_number || ''))
@@ -635,13 +630,12 @@
         const epoch = businessEpoch(value);
         return Number.isFinite(epoch) ? epoch : null;
       };
-      const appointment = validTime(stop.window_start) ?? validTime(stop.window_end);
       const deadline = validTime(stop.deadline_at);
-      const constrainedAt = [appointment, deadline].filter((value) => value !== null).sort((a, b) => a - b)[0] ?? Infinity;
+      const constrainedAt = deadline ?? Infinity;
       const sourceOrder = Number(stop.sequence);
-      return { stop, index, constrainedAt, appointmentRank: appointment === null ? 1 : 0, sourceOrder: Number.isFinite(sourceOrder) ? sourceOrder : index + 1 };
+      return { stop, index, constrainedAt, sourceOrder: Number.isFinite(sourceOrder) ? sourceOrder : index + 1 };
     });
-    return entries.sort((a, b) => a.constrainedAt - b.constrainedAt || a.appointmentRank - b.appointmentRank || a.sourceOrder - b.sourceOrder || a.index - b.index)
+    return entries.sort((a, b) => a.constrainedAt - b.constrainedAt || a.sourceOrder - b.sourceOrder || a.index - b.index)
       .map(({ stop }) => String(stop.id));
   }
 
@@ -665,8 +659,7 @@
     if (deliveries.some((stop) => !String(stop.address || '').trim())) blockers.push('Todas as paradas precisam ter endereço completo confirmado.');
     if (deliveries.length > 24) blockers.push('A matriz de endereços não atende ao limite desta integração; divida o manifesto em rotas menores.');
     if (deliveries.some((stop) => !Number.isFinite(Number(stop.service_minutes)) || Number(stop.service_minutes) < 0)) blockers.push('Informe e confirme o tempo de atendimento de cada parada; o sistema não presume duração.');
-    if (deliveries.some((stop) => stop.window_start && !Number.isFinite(businessEpoch(stop.window_start)) || stop.window_end && !Number.isFinite(businessEpoch(stop.window_end)) || stop.deadline_at && !Number.isFinite(businessEpoch(stop.deadline_at)))) blockers.push('Uma janela ou prazo contém data/hora inválida no fuso America/Sao_Paulo.');
-    if (deliveries.some((stop) => stop.window_start && stop.window_end && businessEpoch(stop.window_start) > businessEpoch(stop.window_end))) blockers.push('Uma janela de recebimento termina antes de começar.');
+    if (deliveries.some((stop) => stop.deadline_at && !Number.isFinite(businessEpoch(stop.deadline_at)))) blockers.push('Um prazo contém data/hora inválida no fuso America/Sao_Paulo.');
     const n = deliveries.length + 1;
     if (!Array.isArray(matrix) || matrix.length !== n || matrix.some((row) => !Array.isArray(row) || row.length !== n)) blockers.push('A matriz de tempos/distâncias está incompleta.');
     if (blockers.length) return { feasible: false, blocked: true, blockers: [...new Set(blockers)], sequence: [], arrivals: [], source: 'google_routes_api' };
@@ -689,8 +682,8 @@
       }
       if (best && state.at > best.at) return;
       const candidates = deliveries.map((stop, i) => ({ stop, i })).filter(({ i }) => !used[i]).sort((a, b) => {
-        const aa = a.stop.window_end ? businessEpoch(a.stop.window_end) : Infinity;
-        const bb = b.stop.window_end ? businessEpoch(b.stop.window_end) : Infinity;
+        const aa = a.stop.deadline_at ? businessEpoch(a.stop.deadline_at) : Infinity;
+        const bb = b.stop.deadline_at ? businessEpoch(b.stop.deadline_at) : Infinity;
         return aa - bb || a.i - b.i;
       });
       for (const { stop, i } of candidates) {
@@ -709,10 +702,7 @@
           at += breakMinutes * 60000; pauses.push({ after_sequence_index: state.sequence.length - 1, minutes: breakMinutes }); driving = 0;
         }
         const arrived = at + driveMs + safetyBufferMs;
-        const windowStart = stop.window_start ? businessEpoch(stop.window_start) : -Infinity;
-        const windowEnd = stop.window_end ? businessEpoch(stop.window_end) : Infinity;
-        const serviceStart = Math.max(arrived, windowStart);
-        if (serviceStart > windowEnd) continue;
+        const serviceStart = arrived;
         const serviceMs = Math.max(0, Number(stop.service_minutes || 0)) * 60000;
         const completed = serviceStart + serviceMs;
         if (stop.deadline_at && completed > businessEpoch(stop.deadline_at)) continue;
@@ -723,7 +713,7 @@
           distance: state.distance + edgeDistance,
           drive: driving + driveMs,
           sequence: state.sequence.concat(i),
-          arrivals: state.arrivals.concat({ stop_id: stop.id, arrival_at: new Date(arrived).toISOString(), service_start_at: new Date(serviceStart).toISOString(), completion_at: new Date(completed).toISOString(), wait_minutes: Math.max(0, Math.round((serviceStart - arrived) / 60000)) }),
+          arrivals: state.arrivals.concat({ stop_id: stop.id, arrival_at: new Date(arrived).toISOString(), service_start_at: new Date(serviceStart).toISOString(), completion_at: new Date(completed).toISOString(), wait_minutes: 0 }),
           legs: state.legs.concat({ from_index: lastMatrixIndex, to_index: nextMatrixIndex, distance_meters: edgeDistance, duration_seconds: driveMs / 1000, safety_buffer_seconds: safetyBufferMs / 1000 }),
           pauses
         });
@@ -732,7 +722,7 @@
       }
     };
     visit(0, initial);
-    if (!best) return { feasible: false, blocked: false, exhaustive: !exhausted, incomplete: exhausted, nodes_searched: nodes, blockers: [exhausted ? 'A busca atingiu o limite de cálculo sem comprovar uma sequência viável. Nenhuma rota foi liberada.' : 'Nenhuma sequência respeita simultaneamente as janelas, prazos e jornada informados.'], sequence: [], arrivals: [], source: 'google_routes_api' };
+    if (!best) return { feasible: false, blocked: false, exhaustive: !exhausted, incomplete: exhausted, nodes_searched: nodes, blockers: [exhausted ? 'A busca atingiu o limite de cálculo sem comprovar uma sequência viável. Nenhuma rota foi liberada.' : 'Nenhuma sequência respeita simultaneamente os prazos e a jornada informados.'], sequence: [], arrivals: [], source: 'google_routes_api' };
     return {
       feasible: true, blocked: false, exhaustive: !exhausted, optimality_guaranteed: !exhausted, nodes_searched: nodes,
       sequence: best.sequence.map((i) => deliveries[i].id), sequence_indices: best.sequence,
@@ -755,8 +745,7 @@
     if (deliveries.some((stop) => !String(stop.address || '').trim())) blockers.push('Todas as paradas precisam ter endereço completo confirmado.');
     if (deliveries.length > 24) blockers.push('A matriz ultrapassa o limite de 625 elementos desta integração.');
     if (deliveries.some((stop) => !Number.isFinite(Number(stop.service_minutes)) || Number(stop.service_minutes) < 0)) blockers.push('Informe e confirme o tempo de atendimento de cada parada.');
-    if (deliveries.some((stop) => stop.window_start && !Number.isFinite(businessEpoch(stop.window_start)) || stop.window_end && !Number.isFinite(businessEpoch(stop.window_end)) || stop.deadline_at && !Number.isFinite(businessEpoch(stop.deadline_at)))) blockers.push('Uma janela ou prazo contém data/hora inválida no fuso America/Sao_Paulo.');
-    if (deliveries.some((stop) => stop.window_start && stop.window_end && businessEpoch(stop.window_start) > businessEpoch(stop.window_end))) blockers.push('Uma janela de recebimento termina antes de começar.');
+    if (deliveries.some((stop) => stop.deadline_at && !Number.isFinite(businessEpoch(stop.deadline_at)))) blockers.push('Um prazo contém data/hora inválida no fuso America/Sao_Paulo.');
     const n = deliveries.length + 1;
     if (!Array.isArray(matrix) || matrix.length !== n || matrix.some((row) => !Array.isArray(row) || row.length !== n)) blockers.push('A matriz de tempos/distâncias está incompleta.');
     if (!blockers.length) {
@@ -788,14 +777,11 @@
         else { at += breakMinutes * 60000; pauses.push({ after_stop_id: previousStop?.id || null, minutes: breakMinutes }); continuousDriveMs = 0; }
       }
       const arrivalMs = at + driveMs + safetyBufferMs;
-      const windowStart = stop.window_start ? businessEpoch(stop.window_start) : -Infinity;
-      const windowEnd = stop.window_end ? businessEpoch(stop.window_end) : Infinity;
-      const serviceStartMs = Math.max(arrivalMs, windowStart);
-      if (serviceStartMs > windowEnd) violations.push({ stop_id: id, kind: 'appointment_missed', message: `A janela obrigatória de ${id} será perdida.` });
+      const serviceStartMs = arrivalMs;
       const completionMs = serviceStartMs + Number(stop.service_minutes || 0) * 60000;
       if (stop.deadline_at && completionMs > businessEpoch(stop.deadline_at)) violations.push({ stop_id: id, kind: 'deadline_missed', message: `O prazo da parada ${id} será ultrapassado.` });
       if (completionMs - depart > maxShiftMs) violations.push({ stop_id: id, kind: 'shift_exceeded', message: `A jornada confirmada será ultrapassada na parada ${id}.` });
-      arrivals.push({ stop_id: id, arrival_at: new Date(arrivalMs).toISOString(), service_start_at: new Date(serviceStartMs).toISOString(), completion_at: new Date(completionMs).toISOString(), wait_minutes: Math.max(0, Math.round((serviceStartMs - arrivalMs) / 60000)) });
+      arrivals.push({ stop_id: id, arrival_at: new Date(arrivalMs).toISOString(), service_start_at: new Date(serviceStartMs).toISOString(), completion_at: new Date(completionMs).toISOString(), wait_minutes: 0 });
       legs.push({ from_index: previousIndex, to_index: stopIndex, distance_meters: Number(edge.distance_meters), duration_seconds: driveMs / 1000, safety_buffer_seconds: safetyBufferMs / 1000 });
       distance += Number(edge.distance_meters);
       at = completionMs;
@@ -846,24 +832,19 @@
   const NOT_GROUPABLE = /\bNAO\s+(?:ACEIT(?:A|AR)\s+)?(?:AGRUPAR|CONSOLIDAR)\b|\b(?:ENTREGA|RECEBIMENTO|HORARIOS?)\b.{0,35}\bSEPARAD[AO]S?\b|\bUMA\s+NF\s+(?:POR|A CADA)\s+VEZ\b/;
 
   function invoiceConstraint(invoice, index, rules) {
-    let start = invoice?.window_start ? businessEpoch(String(invoice.window_start)) : -Infinity;
-    let end = invoice?.window_end ? businessEpoch(String(invoice.window_end)) : Infinity;
+    let start = -Infinity;
+    let end = Infinity;
     let deadline = invoice?.deadline_at ? businessEpoch(String(invoice.deadline_at)) : Infinity;
-    if ((!Number.isFinite(start) && start !== -Infinity) || (!Number.isFinite(end) && end !== Infinity) || (!Number.isFinite(deadline) && deadline !== Infinity)) return null;
+    if (!Number.isFinite(deadline) && deadline !== Infinity) return null;
     for (const rule of rules || []) {
       if (rule?.required === false || rule?.obrigatoria === false) continue;
       const target = Number.isInteger(rule?.target_index) ? rule.target_index : Number.isInteger(rule?.targetIndex) ? rule.targetIndex : null;
       const scope = String(rule?.scope || rule?.escopo || '');
       const kind = String(rule?.kind || rule?.tipo || '');
       const association = String(rule?.association_status || rule?.associacao_status || '');
-      if (['appointment', 'deadline'].includes(kind) && !['confirmed', 'matched_from_document'].includes(association)) return null;
-      if (['appointment', 'deadline'].includes(kind) && target === null && scope !== 'manifesto') return null;
-      if (kind === 'appointment' && target === index) {
-        const local = rule.at_local || (rule.date && rule.time ? `${rule.date}T${rule.time}` : null);
-        const epoch = typeof local === 'string' ? businessEpoch(local) : NaN;
-        if (!Number.isFinite(epoch)) return null;
-        start = Math.max(start, epoch); end = Math.min(end, epoch);
-      }
+      if (kind !== 'deadline') continue;
+      if (!['confirmed', 'matched_from_document'].includes(association)) return null;
+      if (target === null && scope !== 'manifesto') return null;
       if (kind === 'deadline') {
         const applies = scope === 'manifesto' || scope === 'all_except_order' && target !== null && index !== target || scope === 'order' && target === index;
         if (!applies) continue;
@@ -891,11 +872,11 @@
     if (NOT_GROUPABLE.test(evidence)) return { compatible: false, reason: 'observação exige entregas separadas' };
     const constraintsA = invoiceConstraint(first, firstIndex, rules);
     const constraintsB = invoiceConstraint(second, secondIndex, rules);
-    if (!constraintsA || !constraintsB) return { compatible: false, reason: 'vínculo ou horário obrigatório ainda não está confirmado' };
+    if (!constraintsA || !constraintsB) return { compatible: false, reason: 'vínculo ou prazo obrigatório ainda não está confirmado' };
     const start = Math.max(constraintsA.start, constraintsB.start);
     const end = Math.min(constraintsA.end, constraintsB.end);
     const deadline = Math.min(constraintsA.deadline, constraintsB.deadline);
-    if (start > end || start > deadline) return { compatible: false, reason: 'agendamentos ou prazos não têm janela comum' };
+    if (start > end || start > deadline) return { compatible: false, reason: 'prazo limite incompatível' };
     return { compatible: true, reason: '' };
   }
 
@@ -1027,10 +1008,7 @@
   function restrictionAssociationShapeValid(restriction) {
     if (!restriction || restriction.obrigatoria !== true) return true;
     const scope = String(restriction.escopo || '');
-    if (restriction.tipo === 'appointment') {
-      return scope === 'order' && ['confirmed', 'matched_from_document'].includes(restriction.associacao_status) &&
-        Boolean(restriction.manifesto_entrega_id);
-    }
+    if (restriction.tipo === 'appointment') return true;
     if (restriction.tipo === 'deadline') {
       if (scope === 'manifesto') return restriction.associacao_status === 'matched_from_document' && !restriction.manifesto_entrega_id;
       return scope === 'all_except_order' && ['confirmed', 'matched_from_document'].includes(restriction.associacao_status) &&
