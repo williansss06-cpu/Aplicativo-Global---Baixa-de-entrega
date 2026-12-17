@@ -12,12 +12,10 @@ export const SCREEN_GRANTS = Object.freeze({
 export const MATRIX_MANAGED_CODES = new Set(Object.values(SCREEN_GRANTS).flat());
 
 export const DRIVER_DEFAULT_CODES = Object.freeze([
-  "dashboard.view",
   "entregas.view",
   "entregas.complete",
   "entregas.upload_proof",
   "entregas.view_proof",
-  "manifestos.view",
   "rotaIntegrada.view",
   "rotaIntegrada.start",
   "rotaIntegrada.pause",

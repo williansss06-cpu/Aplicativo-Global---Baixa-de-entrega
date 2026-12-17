@@ -82,3 +82,27 @@ test("migration registra as duas auditorias, cria grants padrão e só concede e
   assert.match(sql, /GRANT EXECUTE ON FUNCTION[\s\S]*TO service_role/);
   assert.doesNotMatch(sql, /CREATE OR REPLACE FUNCTION public\.global_driver_create_profile_with_permissions/);
 });
+
+test("Motorista não recebe Dashboard nem Manifestos e Rotas, mas mantém a rota atribuída", () => {
+  assert.equal(policy.DRIVER_DEFAULT_CODES.includes("dashboard.view"), false);
+  assert.equal(policy.DRIVER_DEFAULT_CODES.includes("manifestos.view"), false);
+  assert.equal(policy.DRIVER_DEFAULT_CODES.includes("rotaIntegrada.view"), true);
+
+  const html = fs.readFileSync(path.join(__dirname, "../index.html"), "utf8");
+  const uiDefaults = html.match(/const DRIVER_OPERATIONAL_DEFAULTS=\[([^\]]+)\]/)?.[1] || "";
+  assert.doesNotMatch(uiDefaults, /dashboard\.view|manifestos\.view/);
+  assert.match(uiDefaults, /rotaIntegrada\.view/);
+
+  const manifestos = fs.readFileSync(path.join(__dirname, "../supabase/functions/global-manifestos/index.ts"), "utf8");
+  assert.match(manifestos, /if \(op === "list" \|\| op === "get"\) \{\s*requirePermission\(profile, profile\.perfil === "motorista" \? "rotaIntegrada\.view" : "manifestos\.view"\);/);
+  assert.match(manifestos, /if \(profile\.perfil !== "admin" && manifest\.motorista_id !== profile\.user_id\)/);
+  assert.match(manifestos, /!\["released", "in_progress", "completed"\]\.includes\(manifest\.status\)/);
+
+  const migration = fs.readFileSync(path.join(__dirname, "../supabase/migrations/20261217005227_restrict_motorist_dashboard_manifestos_screens.sql"), "utf8");
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.global_driver_user_has_permission/);
+  assert.match(migration, /u\.perfil = 'motorista' AND p_permission_code = ANY\(ARRAY\[[\s\S]*?'rotaIntegrada\.view'/);
+  assert.doesNotMatch(migration, /'dashboard\.view'|'manifestos\.view'/);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.global_driver_create_motorist_for_operator/);
+  assert.match(migration, /global_driver_validate_permission_codes\(v_codes\)/);
+  assert.doesNotMatch(migration, /DELETE FROM public\.global_driver_user_permissions/);
+});
