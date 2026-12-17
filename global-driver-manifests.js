@@ -10,7 +10,7 @@
   const state = {
     manifests: [], pending: [], details: new Map(), active: null, form: null, invoices: [], rules: [],
     file: null, fileHash: '', fileUrl: '', route: null, routeId: null, sequence: [],
-    driverManifests: [], completedManifestLinks: [], driverBusy: false, driverRefreshPending: false, driverDataLoaded: false, driverLoadError: '', driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null, monitorData: [], monitorGps: [], monitorLastValidGps: new Map(), monitorSelected: null, monitorTimer: null, monitorGpsTimer: null, monitorClockTimer: null, monitorChannel: null, monitorBusy: false, monitorRefreshQueued: false, monitorRefreshedAt: null, messageChannel: null, messageChannelUser: null,
+    driverManifests: [], driverOptions: [], driverOptionsLoaded: false, driverOptionsLoading: null, completedManifestLinks: [], driverBusy: false, driverRefreshPending: false, driverDataLoaded: false, driverLoadError: '', driverChannel: null, driverChannelUser: null, driverRefreshTimer: null, map: null, mapLayer: null, monitorMap: null, monitorLayer: null, monitorData: [], monitorGps: [], monitorLastValidGps: new Map(), monitorSelected: null, monitorTimer: null, monitorGpsTimer: null, monitorClockTimer: null, monitorChannel: null, monitorBusy: false, monitorRefreshQueued: false, monitorRefreshedAt: null, messageChannel: null, messageChannelUser: null,
     messageRows: new Map(), unreadByManifest: new Map(), alertedMessageIds: new Set(), messageRecoveryBusy: false, messageRecoveryLastAt: 0, messagePollTimer: null, messageToastTimer: null, messagePanelManifest: null, messagePanelSafe: false, messagePanelSendAllowed: false, messageSeenObserver: null, messageAudioContext: null,
     operationalSettings: null, settingsLoaded: false, settingsLoading: null, completionBusy: false, activeTrip: null, autoGroupedInvoiceCount: 0, resumeAfterForeground: false, resumeRequestVersion: 0, wasHidden: false
   };
@@ -93,6 +93,28 @@
     }
     if (data?.error) throw new Error(data.error);
     return data;
+  };
+  const loadDriverOptions = async () => {
+    requireUiPermission('manifestos.view');
+    if (state.driverOptionsLoaded) return state.driverOptions;
+    if (state.driverOptionsLoading) return state.driverOptionsLoading;
+    state.driverOptionsLoading = (async () => {
+      const drivers = [];
+      const pageSize = 200;
+      for (let offset = 0; offset <= 100000; offset += pageSize) {
+        const page = await legacy.sb.rpc('global_driver_list_active_manifest_drivers', { p_limit:pageSize, p_offset:offset });
+        if (page.error) throw new Error(page.error.message || 'Não foi possível listar os motoristas ativos.');
+        const rows = Array.isArray(page.data) ? page.data : [];
+        drivers.push(...rows.map((driver) => ({ ...driver, ativo:true })));
+        if (rows.length < pageSize) break;
+        if (offset === 100000) throw new Error('A lista de motoristas excedeu o limite seguro de paginação.');
+      }
+      state.driverOptions = drivers;
+      state.driverOptionsLoaded = true;
+      return drivers;
+    })();
+    try { return await state.driverOptionsLoading; }
+    finally { state.driverOptionsLoading = null; }
   };
   const addStyles = () => {
     if (!document.querySelector('link[data-global-driver-manifest-css]')) {
@@ -224,7 +246,7 @@
   const matchExtractedDriver = (name, plate) => {
     const normalizedName=normalizeIdentity(name);
     if(!normalizedName)return null;
-    const candidates=(legacy.motoristas||[]).filter((driver)=>normalizeIdentity(driver.nome)===normalizedName);
+    const candidates=(state.driverOptions||[]).filter((driver)=>normalizeIdentity(driver.nome)===normalizedName);
     if(candidates.length!==1)return null;
     const profilePlate=normalizeIdentity(candidates[0].placa);
     const extractedPlate=normalizeIdentity(plate);
@@ -347,7 +369,7 @@
     state.form.manifest_number = extracted.manifest_number || '';
     state.form.issue_date = extracted.issue_date || '';
     state.form.driver_name = extracted.driver_name || '';
-    if(legacy.perfil?.perfil==='admin'&&(!legacy.motoristas||!legacy.motoristas.length))await legacy.carregarUsuarios();
+    await loadDriverOptions();
     const matchedDriver=matchExtractedDriver(extracted.driver_name,extracted.vehicle_plate);
     if(matchedDriver){state.form.driver_id=matchedDriver.user_id;state.form.driver_name=matchedDriver.nome||matchedDriver.email||extracted.driver_name;}
     state.form.vehicle_plate = extracted.vehicle_plate || '';
@@ -418,10 +440,10 @@
   const renderEditor = async () => {
     const target=document.getElementById('gdEditor');
     if(!target||!state.form)return;
-    if(legacy.perfil?.perfil==='admin'&&(!legacy.motoristas||!legacy.motoristas.length))await legacy.carregarUsuarios();
-    const selectedDriver=(legacy.motoristas||[]).find((item)=>item.user_id===state.form.driver_id);
+    await loadDriverOptions();
+    const selectedDriver=(state.driverOptions||[]).find((item)=>item.user_id===state.form.driver_id);
     if(selectedDriver)state.form.driver_name=selectedDriver.nome||selectedDriver.email||selectedDriver.user_id;
-    const drivers=(legacy.motoristas||[]).map((d)=>`<option value="${esc(d.user_id)}" ${d.user_id===state.form.driver_id?'selected':''}>${esc(d.nome||d.email||d.user_id)}</option>`).join('');
+    const drivers=(state.driverOptions||[]).map((d)=>`<option value="${esc(d.user_id)}" ${d.user_id===state.form.driver_id?'selected':''}>${esc(d.nome||d.user_id)}</option>`).join('');
     const pdfPreview=state.fileUrl||state.form.pdf_signed_url;
     const settingsComplete=['max_shift_minutes','max_continuous_drive_minutes','break_minutes','safety_buffer_minutes'].every((key)=>state.form[key]!==null&&state.form[key]!==undefined&&state.form[key]!=='')&&state.invoices.every((invoice)=>invoice.service_minutes!==null&&invoice.service_minutes!==undefined&&invoice.service_minutes!=='');
     target.innerHTML=`<div class="gd-toolbar gd-editor-title"><h2>${state.file?'Conferir importação':state.active?'Manifesto '+esc(state.form.manifest_number||''):'Novo manifesto'}</h2>${state.form.status==='draft'&&state.active&&canDeleteDraft()?'<button id="gdDeleteActiveDraft" type="button" class="btn danger">Excluir rascunho</button>':''}<button id="gdCloseEditor" class="gd-smallbtn">Fechar</button></div>
@@ -467,7 +489,7 @@
     target.querySelector('#gdCloseEditor').addEventListener('click',()=>{state.form=null;state.file=null;if(state.fileUrl)URL.revokeObjectURL(state.fileUrl);state.fileUrl='';target.innerHTML='<div class="gd-empty">Importe um manifesto em PDF ou abra um existente.</div>';});
     target.querySelector('#gdDeleteActiveDraft')?.addEventListener('click',(event)=>deleteDraft(state.active,event.currentTarget));
     target.querySelectorAll('[data-gd-open-config]').forEach((a)=>a.addEventListener('click',(event)=>{event.preventDefault();openPage('config');}));
-    target.querySelectorAll('[data-gd-field]').forEach((el)=>{const update=()=>{state.form[el.dataset.gdField]=el.value;if(el.dataset.gdField==='driver_id'){const driver=(legacy.motoristas||[]).find((item)=>item.user_id===el.value);state.form.driver_name=driver?.nome||driver?.email||null;}invalidateReleaseConfirmation();};el.addEventListener('input',update);el.addEventListener('change',update);});
+    target.querySelectorAll('[data-gd-field]').forEach((el)=>{const update=()=>{state.form[el.dataset.gdField]=el.value;if(el.dataset.gdField==='driver_id'){const driver=(state.driverOptions||[]).find((item)=>item.user_id===el.value);state.form.driver_name=driver?.nome||null;}invalidateReleaseConfirmation();};el.addEventListener('input',update);el.addEventListener('change',update);});
     target.querySelectorAll('[data-gd-invoice-field]').forEach((el)=>{const update=()=>{const invoice=state.invoices[Number(el.dataset.gdInvoice)];if(invoice){const field=el.dataset.gdInvoiceField;invoice[field]=el.value;if(field==='order_number'){invoice.order_number_source=String(el.value||'').trim()?(invoice.document_order_number&&String(invoice.document_order_number)===String(el.value)?'document_explicit':'admin_confirmed'):'unknown';}if(field==='order_number_source'&&el.value==='document_explicit'&&(!invoice.document_order_number||String(invoice.document_order_number)!==String(invoice.order_number||'')))invoice.order_number_source=String(invoice.order_number||'').trim()?'admin_confirmed':'unknown';}invalidateReleaseConfirmation();};el.addEventListener('input',update);el.addEventListener('change',()=>{update();if(['order_number','order_number_source'].includes(el.dataset.gdInvoiceField)){state.rules=resolveRestrictionAssociations(state.rules,true);renderEditor();}});});
     target.querySelectorAll('[data-gd-invoice-stop]').forEach((el)=>el.addEventListener('change',()=>{const invoice=state.invoices[Number(el.dataset.gdInvoiceStop)];if(!invoice)return;invalidateReleaseConfirmation();invoice.stop_id=el.value==='__new__'?uuid():el.value;renderEditor();}));
     target.querySelectorAll('[data-gd-rule-group]').forEach((el)=>el.addEventListener('change',()=>{const group=ruleGroups()[Number(el.dataset.gdRuleGroup)];if(!group)return;invalidateReleaseConfirmation();const selected=el.value===''?null:Number(el.value);group.indices.forEach((i)=>{const rule=state.rules[i];if(['appointment','deadline'].includes(rule.kind)&&rule.scope!=='manifesto'){rule.target_index=selected;rule.association_status=selected===null?'unresolved':'confirmed';rule.association_source=selected===null?null:'manual';rule.association_basis=selected===null?null:'manual_admin_selection';}});renderEditor();}));
@@ -490,7 +512,7 @@
       const f=state.form;
       if(!f||!String(f.manifest_number||'').trim()||!f.driver_id||!String(f.origin_address||'').trim()||!localToIso(f.departure_at)) throw new Error('Informe o motorista, a origem e a partida que não puderam ser identificados no PDF.');
       if(f.review_confirmed!==true) throw new Error('Marque a confirmação de conferência administrativa antes de planejar e liberar.');
-      const selectedDriver=(legacy.motoristas||[]).find((item)=>item.user_id===f.driver_id&&item.ativo!==false);
+      const selectedDriver=(state.driverOptions||[]).find((item)=>item.user_id===f.driver_id&&item.ativo!==false);
       if(!selectedDriver) throw new Error('Selecione um motorista cadastrado e ativo.');
       f.driver_name=selectedDriver.nome||selectedDriver.email||selectedDriver.user_id;
       if(!String(f.vehicle_plate||'').trim()||!String(f.vehicle_type||'').trim()) throw new Error('Complete placa e tipo de veículo em “Mais dados da viagem”.');
