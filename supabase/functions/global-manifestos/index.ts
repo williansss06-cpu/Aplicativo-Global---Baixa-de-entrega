@@ -563,14 +563,20 @@ async function calculate(db: any, manifest: any, detailData: any, options: any =
   const requestedDeparture = options.departure_at || manifest.partida_em;
   let depart = requestedDeparture;
   const requestedEpoch = Date.parse(requestedDeparture || "");
-  if (Number.isFinite(requestedEpoch) && requestedEpoch <= Date.now() && ["released", "in_progress"].includes(manifest.status)) {
-    depart = new Date(Date.now() + 60_000).toISOString();
+  const calculationNow = Date.now();
+  const departureElapsed = Number.isFinite(requestedEpoch) && requestedEpoch <= calculationNow;
+  const liveManifest = ["released", "in_progress"].includes(manifest.status);
+  // A brief delay between saving and releasing must not invalidate a route.
+  // Calculate from a future driving-time reference, without changing recorded departure.
+  const withinReleaseTolerance = departureElapsed && calculationNow - requestedEpoch <= 120_000;
+  if (departureElapsed && (liveManifest || withinReleaseTolerance)) {
+    depart = new Date(calculationNow + 60_000).toISOString();
   }
   const origin = options.origin || { address: manifest.endereco_origem };
   const orderedStops = fixed ? stops : stops;
   const preflight = routePreflight(manifest, detailData, origin, depart);
   if (preflight.length) return { result: { feasible: false, blocked: true, blockers: preflight, sequence: [], arrivals: [], source: "google_routes_api" }, trafficAware: false };
-  if (Number.isFinite(requestedEpoch) && requestedEpoch <= Date.now() && !["released", "in_progress"].includes(manifest.status)) {
+  if (departureElapsed && !liveManifest && !withinReleaseTolerance) {
     throw Object.assign(new Error("O horário de partida já passou; nenhuma ETA será calculada"), {
       status: 409,
       routeProvisionalRequired: true,
@@ -738,14 +744,14 @@ Deno.serve(async (req: Request) => {
 
     if (op === "native-tracking-access") {
       if (profile.perfil !== "motorista") return response(req, { allowed: false });
-      if (profile.native_tracking_test_enabled === true) return response(req, { allowed: true, source: "single-driver-pilot" });
+      // Every active driver with rotaIntegrada.track may track their assigned trips.
       const sessionState = await getNativeSessionState(db, user.id, body.device_id, body.session_id);
       if (sessionState === "active") return response(req, { allowed: true, source: "existing-session", existing_session: true });
-      return response(req, { allowed: false, existing_session: sessionState !== null, session_ended: sessionState === "ended" });
+      return response(req, { allowed: true, source: "operational-permission", existing_session: sessionState !== null, session_ended: sessionState === "ended" });
     }
 
     if (op === "open-location-session") {
-      if (profile.perfil !== "motorista" || profile.native_tracking_test_enabled !== true) throw Object.assign(new Error("O rastreamento nativo está restrito ao motorista autorizado para o piloto"), { status: 403 });
+      if (profile.perfil !== "motorista") throw Object.assign(new Error("O rastreamento nativo é permitido somente a motoristas ativos autorizados"), { status: 403 });
       const deviceId = String(body.device_id || "");
       const disclosureVersion = String(body.disclosure_version || "");
       const manifestIds = [...new Set(Array.isArray(body.manifest_ids) ? body.manifest_ids.map(String) : [])];
@@ -779,7 +785,6 @@ Deno.serve(async (req: Request) => {
 
     if (op === "update-location-session") {
       if (profile.perfil !== "motorista" || !uuid(body.session_id) || !uuid(body.device_id)) throw Object.assign(new Error("Sessão GPS inválida"), { status: 400 });
-      if (profile.native_tracking_test_enabled !== true) throw Object.assign(new Error("O acesso piloto ao rastreamento nativo foi revogado"), { status: 403 });
       const manifestIds = [...new Set(Array.isArray(body.manifest_ids) ? body.manifest_ids.map(String) : [])];
       if (manifestIds.length < 1 || manifestIds.length > 20 || manifestIds.some((id) => !uuid(id))) throw Object.assign(new Error("Lista de manifestos inválida"), { status: 400 });
       const { data: manifests, error: manifestsError } = await db.from("global_manifestos")
@@ -796,7 +801,6 @@ Deno.serve(async (req: Request) => {
 
     if (op === "resume-location-session") {
       if (profile.perfil !== "motorista" || !uuid(body.session_id) || !uuid(body.device_id)) throw Object.assign(new Error("Sessão GPS inválida"), { status: 400 });
-      if (profile.native_tracking_test_enabled !== true) throw Object.assign(new Error("O acesso piloto ao rastreamento nativo foi revogado"), { status: 403 });
       const manifestIds = [...new Set(Array.isArray(body.manifest_ids) ? body.manifest_ids.map(String) : [])];
       if (manifestIds.length < 1 || manifestIds.length > 20 || manifestIds.some((id) => !uuid(id))) throw Object.assign(new Error("Lista de manifestos inválida"), { status: 400 });
       const { data: session, error: sessionError } = await db.from("global_driver_location_sessions")
@@ -852,7 +856,6 @@ Deno.serve(async (req: Request) => {
 
     if (op === "register-push-token") {
       if (!uuid(body.device_id) || !["admin", "motorista"].includes(profile.perfil)) throw Object.assign(new Error("Dispositivo não autorizado"), { status: 400 });
-      if (profile.perfil === "motorista" && profile.native_tracking_test_enabled !== true) throw Object.assign(new Error("Notificações nativas não habilitadas para este motorista de teste"), { status: 403 });
       const platform = String(body.platform || "");
       const token = String(body.token || "").trim();
       if (!["android", "ios"].includes(platform) || token.length < 20 || token.length > 4096) throw Object.assign(new Error("Plataforma ou token push inválido"), { status: 400 });
