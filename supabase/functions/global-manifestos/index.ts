@@ -1102,6 +1102,33 @@ Deno.serve(async (req: Request) => {
       if (profile.perfil !== "motorista") throw Object.assign(new Error("Somente o motorista atribuído pode iniciar o manifesto"), { status: 403 });
       const manifest = await authorizeManifest(db, profile, String(body.id || ""));
       if (body.acknowledged !== true) throw Object.assign(new Error("Leia as observações operacionais e confirme ciência antes de iniciar a viagem"), { status: 400 });
+      // The installed native app must establish tracking while the manifesto is still released.
+      // Existing in-progress trips and the legacy browser workflow remain unaffected.
+      const nativeOrigin = ["capacitor://localhost", "ionic://localhost", "https://localhost", "http://localhost"].includes(req.headers.get("Origin") || "");
+      if (manifest.status === "released" && nativeOrigin) {
+        requirePermission(profile, "rotaIntegrada.track");
+        const { data: gps, error: gpsError } = await db.from("global_driver_location_latest")
+          .select("session_id,device_id,manifest_ids,latitude,longitude,accuracy_m,captured_at,received_at")
+          .eq("user_id", user.id).maybeSingle();
+        if (gpsError) throw Object.assign(new Error("Não foi possível confirmar a localização. Tente novamente com internet antes de iniciar a viagem."), { status: 503 });
+        const now = Date.now();
+        const captured = Date.parse(gps?.captured_at || "");
+        const received = Date.parse(gps?.received_at || "");
+        const recentPosition = gps && validMonitorPosition(gps) && Number.isFinite(Number(gps.accuracy_m)) &&
+          Number(gps.accuracy_m) >= 0 && Number(gps.accuracy_m) <= 500 &&
+          Array.isArray(gps.manifest_ids) && gps.manifest_ids.includes(manifest.id) &&
+          Number.isFinite(captured) && captured >= now - 120_000 && captured <= now + 60_000 &&
+          Number.isFinite(received) && received >= now - 120_000 && received <= now + 60_000;
+        let trackingActive = false;
+        if (recentPosition) {
+          const { data: gpsSession, error: gpsSessionError } = await db.from("global_driver_location_sessions")
+            .select("id,manifest_ids,consented_at").eq("id", gps.session_id).eq("device_id", gps.device_id)
+            .eq("user_id", user.id).is("ended_at", null).maybeSingle();
+          if (gpsSessionError) throw Object.assign(new Error("Não foi possível confirmar a sessão GPS. Tente novamente antes de iniciar a viagem."), { status: 503 });
+          trackingActive = !!gpsSession?.consented_at && Array.isArray(gpsSession.manifest_ids) && gpsSession.manifest_ids.includes(manifest.id);
+        }
+        if (!trackingActive) throw Object.assign(new Error("LOCALIZAÇÃO OBRIGATÓRIA: ative o GPS do celular e permita a localização do Global Driver o tempo todo nas configurações do aparelho. Retorne ao aplicativo, aguarde a sincronização da primeira posição e tente iniciar a viagem novamente."), { status: 409 });
+      }
       const observations = String(manifest.observacoes_originais || "");
       const observationsHash = hashHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(observations)));
       const { data, error } = await db.rpc("global_manifesto_iniciar_com_ciencia", {
