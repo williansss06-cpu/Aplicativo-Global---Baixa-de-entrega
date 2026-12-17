@@ -53,7 +53,7 @@
       panel.setAttribute('role', 'dialog');
       panel.setAttribute('aria-modal', 'true');
       panel.style.cssText = 'position:fixed;inset:0;z-index:2147483001;background:#000b;display:grid;place-items:center;padding:20px;font:16px/1.5 system-ui,sans-serif';
-      panel.innerHTML = '<section style="max-width:520px;background:#fff;color:#17212b;border-radius:16px;padding:24px;box-shadow:0 20px 80px #0008"><h2 style="margin:0 0 12px">Rastreamento durante a operação</h2><p>Com manifesto operacional ativo, o Global Driver registra e envia sua localização enquanto a operação estiver aberta, inclusive com a tela bloqueada ou usando outro aplicativo. Se a internet cair, as posições ficam armazenadas com segurança no aparelho e são enviadas quando a conexão voltar.</p><p>O rastreamento depende das permissões e das limitações do Android/iOS. A Torre recebe os horários de captura e recebimento. O serviço será encerrado quando o servidor confirmar a conclusão de todos os manifestos ativos.</p><p style="font-size:13px;color:#4c5966">Escolha “Continuar e permitir” para solicitar as permissões necessárias. Você pode negar ou revogar permissões nas configurações do aparelho; a Torre poderá então sinalizar perda de GPS.</p><div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap"><button type="button" data-gd-native-decline style="padding:11px 14px;border:1px solid #99a3ad;background:#fff;border-radius:8px">Agora não</button><button type="button" data-gd-native-accept style="padding:11px 14px;border:0;background:#ec6b19;color:#fff;font-weight:700;border-radius:8px">Continuar e permitir</button></div></section>';
+      panel.innerHTML = '<section style="max-width:420px;width:100%;box-sizing:border-box;background:#fff;color:#17212b;border-radius:16px;padding:24px;box-shadow:0 20px 80px #0008"><h2 style="margin:0 0 10px">Localização obrigatória</h2><p style="margin:0 0 16px">Durante um manifesto ativo, a localização é enviada à Torre de Controle, inclusive em segundo plano e com a tela bloqueada. Para iniciar a viagem, permita o acesso à localização.</p><button type="button" data-gd-native-accept style="width:100%;padding:13px 14px;border:0;background:#ec6b19;color:#fff;font-weight:700;border-radius:8px">Permitir localização</button></section>';
       document.body.append(panel);
     }
     panel.style.display = 'grid';
@@ -61,10 +61,6 @@
       localStorage.setItem(`gd-location-consent:${userId}`, consentVersion);
       panel.style.display = 'none';
       resolve(true);
-    };
-    panel.querySelector('[data-gd-native-decline]').onclick = () => {
-      panel.style.display = 'none';
-      resolve(false);
     };
   });
   const hasConsent = (userId) => localStorage.getItem(`gd-location-consent:${userId}`) === consentVersion;
