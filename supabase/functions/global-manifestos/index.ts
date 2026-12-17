@@ -75,6 +75,10 @@ async function authenticate(req: Request, adminRequired = false) {
     throw Object.assign(new Error("Perfil inativo ou não autorizado"), { status: 403 });
   }
   if (adminRequired && profile.perfil !== "admin") throw Object.assign(new Error("Acesso administrativo necessário"), { status: 403 });
+  if (profile.perfil === "admin") {
+    profile.permission_codes = [];
+    return { db, user: authData.user, profile };
+  }
   const { data: grants, error: grantsError } = await db.from("global_driver_user_permissions")
     .select("permission_code").eq("user_id", authData.user.id);
   if (grantsError) throw Object.assign(new Error("Matriz de permissões indisponível"), { status: 503 });
@@ -92,11 +96,13 @@ async function authenticate(req: Request, adminRequired = false) {
 }
 
 function requirePermission(profile: any, permission: string) {
+  if (profile?.perfil === "admin" && profile?.ativo === true) return;
   if (!Array.isArray(profile?.permission_codes) || !profile.permission_codes.includes(permission)) {
     throw Object.assign(new Error(`Permissão necessária: ${permission}`), { status: 403 });
   }
 }
 function requireAnyPermission(profile: any, permissions: string[]) {
+  if (profile?.perfil === "admin" && profile?.ativo === true) return;
   if (!permissions.some((permission) => Array.isArray(profile?.permission_codes) && profile.permission_codes.includes(permission))) {
     throw Object.assign(new Error("Permissão operacional não concedida"), { status: 403 });
   }
@@ -276,6 +282,21 @@ function normalizeStops(detailData: any) {
   });
 }
 
+function isSafeUnlinkedAppointment(detailData: any, restriction: any) {
+  let node = restriction.regra && typeof restriction.regra === "object" && !Array.isArray(restriction.regra) ? restriction.regra : {};
+  const rule = { ...node };
+  for (let depth = 0; depth < 8 && node.rule && typeof node.rule === "object" && !Array.isArray(node.rule); depth++) {
+    node = node.rule;
+    Object.assign(rule, node);
+  }
+  const reference = String(restriction.referencia_pedido || rule.reference || rule.order_number || "").trim();
+  const evidence = String(restriction.evidencia_original || rule.original_text || detailData.manifest?.observacoes_originais || "").trim();
+  const atLocal = String(rule.at_local || (rule.date && rule.time ? `${rule.date}T${rule.time}` : ""));
+  return CORE.isSafeUnlinkedAppointment({ required: restriction.obrigatoria === true, kind: restriction.tipo, scope: restriction.escopo,
+    association_status: restriction.associacao_status, reference, original_text: evidence, at_local: atLocal,
+    target_invoice_id: restriction.manifesto_entrega_id });
+}
+
 function restrictionsResolved(detailData: any) {
   const invoices = detailData.invoices || [];
   const stops = detailData.stops || [];
@@ -318,6 +339,7 @@ function restrictionsResolved(detailData: any) {
 
   return restrictions.every((r: any) => {
     if (!r.obrigatoria) return true;
+    if (isSafeUnlinkedAppointment(detailData, r)) return true;
     if (!CORE.restrictionAssociationShapeValid(r)) return false;
     if (!["confirmed", "matched_from_document", "not_applicable"].includes(r.associacao_status)) return false;
     const rule = flattenRule(r.regra);
@@ -392,10 +414,12 @@ function routeDocument(result: any, trafficAware = true, matrixDiagnostics: any 
   };
 }
 
-function provisionalRouteDocument(detailData: any, diagnostics: any) {
+function provisionalRouteDocument(detailData: any, diagnostics: any, unlinkedAppointmentCount = 0) {
   const sequence = CORE.provisionalSequence(normalizeStops(detailData));
   const staleDeparture = diagnostics?.reason === "departure_time_elapsed";
-  const warning = staleDeparture
+  const warning = unlinkedAppointmentCount > 0
+    ? `Agendamento do pedido sem NF associada (${unlinkedAppointmentCount}). Sequência provisória; horário não atribuído a nenhuma NF e viabilidade dos horários não validada. Não há ETA.`
+    : staleDeparture
     ? "A partida informada já passou. A sequência provisória prioriza agendamentos e prazos cadastrados; atualize somente com o horário real para validar a viabilidade. Não há horários estimados."
     : "Rota ainda não validada. A sequência provisória prioriza agendamentos e prazos cadastrados; não há horários estimados.";
   return {
@@ -410,7 +434,8 @@ function provisionalRouteDocument(detailData: any, diagnostics: any) {
     metrics: {
       validation_status: "pending",
       provisional: true,
-      validation_reason: staleDeparture ? "departure_time_elapsed" : "route_provider_unavailable",
+      validation_reason: unlinkedAppointmentCount > 0 ? "unlinked_appointment" : staleDeparture ? "departure_time_elapsed" : "route_provider_unavailable",
+      ...(unlinkedAppointmentCount > 0 ? { unresolved_appointment_release: true, unlinked_appointment_count: unlinkedAppointmentCount } : {}),
       distance_meters: null,
       estimated_completion_at: null,
       legs: [],
@@ -1172,6 +1197,17 @@ Deno.serve(async (req: Request) => {
         throw Object.assign(new Error("Após o início do manifesto, a rota deve ser recalculada pela posição atual do motorista"), { status: 409 });
       }
       const data = await detail(db, manifest, false, true);
+      const unlinkedAppointments = (data.restrictions || []).filter((item: any) => isSafeUnlinkedAppointment(data, item));
+      if (unlinkedAppointments.length) {
+        const preflight = routePreflight(manifest, data, { address: manifest.endereco_origem }, manifest.partida_em);
+        if (preflight.length) return response(req, { blockers: preflight, error: preflight.join(" ") }, 422);
+        const route = provisionalRouteDocument(data, { reason: "unlinked_appointment" }, unlinkedAppointments.length);
+        if (op === "calculate-route") return response(req, { route, blockers: route.metrics.blockers, route_validated: false, warning: route.metrics.map_warning });
+        if (manifest.status === "released") throw Object.assign(new Error("A exceção de agendamento só pode gerar sequência provisória antes da liberação inicial"), { status: 409 });
+        const { data: routeId, error } = await db.rpc("global_manifesto_planejar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: route });
+        if (error) throw Object.assign(new Error("A sequência provisória do agendamento não pôde ser salva; revise os dados operacionais"), { status: 409 });
+        return response(req, { route, route_id: routeId, status: "planned", route_validated: false, provider_unavailable: null, warning: route.metrics.map_warning });
+      }
       let calculated: any = null, providerFailure: any = null, provisionalRequired: any = null;
       try { calculated = await calculate(db, manifest, data, { sequence: body.sequence, departure_at: diagnosticDepartureAt }); }
       catch (error: any) {
@@ -1213,6 +1249,14 @@ Deno.serve(async (req: Request) => {
       if (!uuid(body.route_id)) throw Object.assign(new Error("Rota atual obrigatória"), { status: 400 });
       const detailData = await detail(db, manifest, false, true);
       if (!restrictionsResolved(detailData)) throw Object.assign(new Error("Há restrições obrigatórias sem associação confirmada, horário aplicado ou auditoria administrativa válida"), { status: 409 });
+      const unlinkedAppointments = (detailData.restrictions || []).filter((item: any) => isSafeUnlinkedAppointment(detailData, item));
+      const { data: activeRoute, error: activeRouteError } = await db.from("global_manifesto_rotas").select("id,fonte,metricas,status")
+        .eq("id", body.route_id).eq("manifesto_id", manifest.id).eq("status", "active").maybeSingle();
+      if (activeRouteError || !activeRoute) throw Object.assign(new Error("A rota ativa do manifesto não foi localizada"), { status: 409 });
+      if (unlinkedAppointments.length && (activeRoute.fonte !== "manual_review" || activeRoute.metricas?.unresolved_appointment_release !== true ||
+          Number(activeRoute.metricas?.unlinked_appointment_count) !== unlinkedAppointments.length)) {
+        throw Object.assign(new Error("O agendamento sem NF exige uma sequência provisória pendente, sem ETA e sem viabilidade afirmada"), { status: 409 });
+      }
       const { data, error } = await db.rpc("global_manifesto_liberar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: body.route_id });
       if (error) throw Object.assign(new Error("Liberação recusada; revise restrições, duplicidades e checklist"), { status: 409 });
       return response(req, { ok: true, released_invoices: data });
@@ -1304,7 +1348,7 @@ Deno.serve(async (req: Request) => {
         .select("id,numero_nf,destinatario,motorista_nome,endereco_entrega,cidade,uf,motorista_id,status,confirmado,entregue_em")
         .eq("status", "pendente").eq("confirmado", false).order("created_at", { ascending: false }).range(0, 4999);
       if (error) throw Object.assign(new Error("Falha ao listar as entregas em aberto"), { status: 500 });
-      const positions = profile.permission_codes.includes("monitoramento.view_gps")
+      const positions = profile.perfil === "admin" || profile.permission_codes.includes("monitoramento.view_gps")
         ? await monitorPositions(db, (deliveries || []).map((row: any) => row.id)) : [];
       return response(req, { deliveries: deliveries || [], positions, has_more: (deliveries || []).length === 5000 });
     }
@@ -1321,7 +1365,7 @@ Deno.serve(async (req: Request) => {
       const details = await mapLimit(page, 6, (manifest: any) => detail(db, manifest, false, false));
       const activeIds = details.filter((item: any) => ["released", "in_progress"].includes(item.manifest?.status))
         .flatMap((item: any) => (item.invoices || []).map((invoice: any) => invoice.entrega_id).filter(Boolean));
-      const positions = profile.permission_codes.includes("gdMonitor.view_gps") ? await monitorPositions(db, activeIds) : [];
+      const positions = profile.perfil === "admin" || profile.permission_codes.includes("gdMonitor.view_gps") ? await monitorPositions(db, activeIds) : [];
       return response(req, {
         manifests: details.map((item: any) => item.manifest), details, positions,
         has_more: (rows || []).length > limit, next_offset: offset + page.length,

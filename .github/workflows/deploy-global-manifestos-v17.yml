@@ -1,0 +1,56 @@
+name: Deploy global-manifestos v17
+
+on:
+  push:
+    branches:
+      - fix/daniel-scoped-motorist-registration-20261216
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-v17:
+    if: contains(github.event.head_commit.message, '[deploy-global-manifestos-v17]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout selected development branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - name: Set up Node.js for pinned esbuild
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: 3.6.0
+      - name: Build, validate, and deploy v17
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: gdlgceoliupjinkgunxe
+        run: bash scripts/deploy-global-manifestos-safe.sh deploy-v17
+
+  rollback-v16:
+    if: contains(github.event.head_commit.message, '[rollback-global-manifestos-v16]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout selected development branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - name: Set up Node.js for pinned esbuild
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: 3.6.0
+      - name: Restore exact Edge Function v16 snapshot
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: gdlgceoliupjinkgunxe
+        run: bash scripts/deploy-global-manifestos-safe.sh rollback-v16

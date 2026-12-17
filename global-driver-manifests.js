@@ -534,7 +534,13 @@
             if(rule.association_status!=='matched_from_document'||rule.association_source!=='document'||rule.association_basis!=='manifest_scope')throw new Error('O prazo geral do manifesto não foi identificado com segurança. Revise a observação original.');
           }else{
             const target=Number.isInteger(group.target_index)?group.target_index:rule.target_index;
-            if(!Number.isInteger(target)||!state.invoices[target])throw new Error(`Há uma exceção sem NF associada para ${ruleLabel(rule.kind)}${group.reference?` do pedido ${group.reference}`:''}. Escolha a NF somente após conferir o documento.`);
+            if(!Number.isInteger(target)||!state.invoices[target]){
+              const date=rule.date||(rule.at_local||'').slice(0,10),time=rule.time||(rule.at_local||'').slice(11,16);
+              const evidence=String(rule.original_text||f.original_observations||'').trim();
+              const safeUnlinkedAppointment=core.isSafeUnlinkedAppointment({required:rule.required!==false,kind:rule.kind,scope:rule.scope,association_status:rule.association_status,reference:group.reference,original_text:evidence,at_local:rule.at_local||`${date}T${time}`});
+              if(safeUnlinkedAppointment)continue;
+              throw new Error(`Há uma exceção sem NF associada para ${ruleLabel(rule.kind)}${group.reference?` do pedido ${group.reference}`:''}. Confira o documento; nenhuma NF será vinculada automaticamente.`);
+            }
             if(rule.association_status==='matched_from_document'){
               if(rule.association_source!=='document')throw new Error('A associação automática não contém origem documental verificável.');
               const match=group.reference?core.findExplicitOrderInvoice(group.reference,state.invoices):null;
@@ -686,7 +692,7 @@
       state.form.status='released';
       await loadAdminData().catch(()=>{});
       await loadManifest(saved.id);
-      showEditorMessage(`${released.released_invoices} entrega(s) vinculada(s) ao motorista e liberada(s).${provisional?' Rota ainda não validada; sequência provisória sem horários estimados.':''}`,'ok');
+      showEditorMessage(`${released.released_invoices} entrega(s) vinculada(s) ao motorista e liberada(s).${provisional?` ${planned.warning||planned.route?.metrics?.map_warning||'Rota ainda não validada; sequência provisória sem horários estimados.'}`:''}`,provisional?'':'ok');
     } catch (error) {
       showEditorMessage(error.message,'error');
     } finally {
@@ -861,6 +867,7 @@
       const isRunning=manifest.status==='in_progress';
       const paused=savedHere?savedHere.paused!==false:true;
       const provisional=!active||active?.fonte==='manual_review'||active?.metricas?.validation_status==='pending';
+      const unresolvedAppointment=(detail.restrictions||[]).map((item)=>{let rule=item.regra&&typeof item.regra==='object'?{...item.regra}:{};for(let depth=0;depth<8&&rule.rule&&typeof rule.rule==='object';depth++)rule={...rule,...rule.rule};return {...rule,required:item.obrigatoria===true,kind:item.tipo,scope:item.escopo,association_status:item.associacao_status,reference:item.referencia_pedido||rule.order_number||rule.excluded_order_number,original_text:item.evidencia_original||rule.original_text,manifesto_entrega_id:item.manifesto_entrega_id};}).find((rule)=>core.isSafeUnlinkedAppointment(rule));
       const arrivals=new Map((active?.chegadas||[]).map((item)=>[item.stop_id,item]));
       const stops=trip.stops.filter((entry)=>entry.invoices.length>0);
       const current=trip.currentInvoice;
@@ -887,7 +894,7 @@
       }).join('');
       const observations=manifest.observacoes_originais||'Sem observações operacionais registradas.';
       const statusLine=current?`Parada ${currentStopNo} de ${trip.totalStops} · NF ${current.numero_nf||'—'} · ${current.destinatario||''}`:failures?`Todas as paradas foram visitadas; ${failures} insucesso(s) registrado(s).`:'Todas as entregas resolvidas.';
-      return `<article class="panel gd-manifestDriver" data-gd-manifest-card="${esc(manifest.id)}"><h2>Manifesto ${esc(manifest.numero_manifesto)} · ${esc(manifestStatusLabel(manifest.status))}</h2>${provisional?'<div class="gd-alert">Rota ainda não validada. Sequência provisória; viabilidade dos horários pendente e sem previsões fictícias.</div>':''}<div class="gd-stat gd-trip-stats"><div><span>Notas fiscais</span><b>${trip.totalInvoices}</b></div><div><span>Paradas</span><b>${trip.totalStops}</b></div><div><span>Progresso</span><b>${trip.completedInvoices}/${trip.totalInvoices}</b></div><div><span>Conclusão</span><b>${trip.progressPercent}%</b></div></div><div class="gd-progress"><span style="width:${trip.progressPercent}%"></span></div>${manifest.status==='in_progress'?`<p class="gd-current-stop"><b>${esc(statusLine)}</b></p>`:''}<h3>Sequência programada</h3><ol class="gd-trip-stops">${stopsHtml}</ol><div class="gd-observations gd-driver-observations"><b>Observações operacionais completas</b><br>${highlightOperationalNotes(observations)}</div><div class="gd-toolbar gd-trip-actions">${primary}${manifest.status!=='completed'&&canReadMessages?`<button type="button" class="btn ghost" data-gd-driver-message="${esc(manifest.id)}">Mensagens <span class="gd-unread-badge" data-gd-unread-count hidden>0</span></button>`:''}${manifest.status!=='completed'&&canReorder?`<button type="button" class="btn ghost" data-gd-driver-reorder="${esc(manifest.id)}">Alterar sequência</button>`:''}</div></article>`;
+      return `<article class="panel gd-manifestDriver" data-gd-manifest-card="${esc(manifest.id)}"><h2>Manifesto ${esc(manifest.numero_manifesto)} · ${esc(manifestStatusLabel(manifest.status))}</h2>${provisional?`<div class="gd-alert">${esc(active?.metricas?.map_warning||'Rota ainda não validada. Sequência provisória; viabilidade dos horários pendente e sem previsões fictícias.')}</div>`:''}${unresolvedAppointment?`<div class="gd-alert">Agendamento do pedido ${esc(unresolvedAppointment.order_number||unresolvedAppointment.excluded_order_number)} (${esc(unresolvedAppointment.at_local)}) sem associação inequívoca a uma NF. Consulte a observação original; nenhuma NF foi selecionada automaticamente.</div>`:''}<div class="gd-stat gd-trip-stats"><div><span>Notas fiscais</span><b>${trip.totalInvoices}</b></div><div><span>Paradas</span><b>${trip.totalStops}</b></div><div><span>Progresso</span><b>${trip.completedInvoices}/${trip.totalInvoices}</b></div><div><span>Conclusão</span><b>${trip.progressPercent}%</b></div></div><div class="gd-progress"><span style="width:${trip.progressPercent}%"></span></div>${manifest.status==='in_progress'?`<p class="gd-current-stop"><b>${esc(statusLine)}</b></p>`:''}<h3>Sequência programada</h3><ol class="gd-trip-stops">${stopsHtml}</ol><div class="gd-observations gd-driver-observations"><b>Observações operacionais completas</b><br>${highlightOperationalNotes(observations)}</div><div class="gd-toolbar gd-trip-actions">${primary}${manifest.status!=='completed'&&canReadMessages?`<button type="button" class="btn ghost" data-gd-driver-message="${esc(manifest.id)}">Mensagens <span class="gd-unread-badge" data-gd-unread-count hidden>0</span></button>`:''}${manifest.status!=='completed'&&canReorder?`<button type="button" class="btn ghost" data-gd-driver-reorder="${esc(manifest.id)}">Alterar sequência</button>`:''}</div></article>`;
     }).join('');
     const pendingStandalone=view.standaloneDeliveries.filter((delivery)=>String(delivery.status||'pendente')!=='entregue'&&!delivery.confirmado);
     const avulsoHtml=pendingStandalone.length?`<section class="gd-standalone"><h2>Entregas avulsas</h2>${pendingStandalone.map((delivery)=>`<article class="panel gd-standalone-card"><h3>NF ${esc(delivery.numero_nf||'—')} · ${esc(nomeDestinatario(delivery.destinatario)||'Destinatário')}</h3><p>${esc(delivery.endereco_entrega||'Endereço não cadastrado')} · ${esc([delivery.cidade,delivery.uf].filter(Boolean).join('/'))}</p>${legacy.hasPermission?.('rotaIntegrada.navigate')?`<button type="button" class="btn orange full" data-gd-single-nav="${esc(delivery.id)}">Iniciar rota avulsa</button>`:''}</article>`).join('')}</section>`:'';

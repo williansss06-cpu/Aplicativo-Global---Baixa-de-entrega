@@ -295,11 +295,14 @@ const SB_URL='https://gdlgceoliupjinkgunxe.supabase.co', SB_KEY='sb_publishable_
 const sb=supabase.createClient(SB_URL,SB_KEY);
 
 const fotoComprovante=document.getElementById("fotoComprovante");
-let perfil=null, coords=null, entregasCache=[], entregaEmBaixa=null, motoristasCache=[], permissionCodes=new Set(), permissionCatalog=[], permissionCatalogAdmin=[], userAccessRows=new Map(), accessModalTarget=null, accessReturnFocus=null, accountStatusTimer=null, accountStatusCheck=false;
+let perfil=null, coords=null, entregasCache=[], entregaEmBaixa=null, motoristasCache=[], permissionCodes=null, permissionCatalog=[], permissionCatalogAdmin=[], userAccessRows=new Map(), accessModalTarget=null, accessReturnFocus=null, accountStatusTimer=null, accountStatusCheck=false;
+function isActiveAdmin(){return perfil?.perfil==='admin'&&perfil?.ativo===true}
+class EffectivePermissionSet extends Set{has(code){return isActiveAdmin()||super.has(code)}}
+permissionCodes=new EffectivePermissionSet();
 let accountStatusListenerInstalled=false;
 const DRIVER_OPERATIONAL_DEFAULTS=['entregas.view','entregas.complete','entregas.upload_proof','entregas.view_proof','rotaIntegrada.view','rotaIntegrada.start','rotaIntegrada.pause','rotaIntegrada.complete','rotaIntegrada.reorder','rotaIntegrada.navigate','rotaIntegrada.delivery_attempt','rotaIntegrada.send_message','rotaIntegrada.read_messages','rotaIntegrada.track','rotaIntegrada.receive_notifications'];
 const MATRIX_SCREEN_PERMISSION_CODES=new Set(['dashboard.view','motoristas.view','nova.view','nova.create','nova.geocode','nova.import_pdf','entregas.view','entregas.complete','entregas.upload_proof','entregas.view_proof','manifestos.view','manifestos.create','manifestos.edit','manifestos.import_pdf','manifestos.release','gdMonitor.view','gdMonitor.view_gps','gdMonitor.view_history','gdMonitor.send_message','gdMonitor.read_messages','monitoramento.view','monitoramento.view_gps','monitoramento.view_history','config.view']);
-function permissionForScreen(id){return permissionCodes.has(id+'.view')}
+function permissionForScreen(id){return isActiveAdmin()||permissionCodes.has(id+'.view')}
 function temAcessoTela(id){return permissionForScreen(id)}
 function exigirPermissao(code){if(!permissionCodes.has(code))throw new Error('Acesso não autorizado. Permissão necessária: '+code)}
 function temAlgumaPermissao(...codes){return codes.some(code=>permissionCodes.has(code))}
@@ -331,9 +334,9 @@ async function iniciar(user){
  let {data,error}=await sb.from('global_entrega_usuarios').select('user_id,nome,email,perfil,ativo,placa,telas_acesso').eq('user_id',user.id).single();
  if(error||!data){loginStatus.textContent='Usuário autenticado, mas sem perfil cadastrado.';await sb.auth.signOut({scope:'global'});return}
  if(data.ativo!==true){loginStatus.textContent='Usuário inativo.';await sb.auth.signOut({scope:'global'});return}
- try{await loadPermissionCatalog();const grants=await sb.from('global_driver_user_permissions').select('permission_code').eq('user_id',user.id);if(grants.error)throw grants.error;const enabledCodes=new Set(permissionCatalog.map(x=>x.permission_code));const storedCodes=(grants.data||[]).map(x=>String(x.permission_code)).filter(code=>enabledCodes.has(code));permissionCodes=data.perfil==='admin'?enabledCodes:data.perfil==='motorista'?new Set(DRIVER_OPERATIONAL_DEFAULTS.filter(code=>enabledCodes.has(code))):new Set(storedCodes)}catch(e){loginStatus.textContent='Não foi possível carregar as permissões. Acesso bloqueado por segurança.';await sb.auth.signOut({scope:'global'});return}
+ try{await loadPermissionCatalog();const grants=data.perfil==='admin'?{data:[],error:null}:await sb.from('global_driver_user_permissions').select('permission_code').eq('user_id',user.id);if(grants.error)throw grants.error;const enabledCodes=new Set(permissionCatalog.map(x=>x.permission_code));const storedCodes=(grants.data||[]).map(x=>String(x.permission_code)).filter(code=>enabledCodes.has(code));permissionCodes=data.perfil==='admin'?new EffectivePermissionSet():data.perfil==='motorista'?new EffectivePermissionSet(DRIVER_OPERATIONAL_DEFAULTS.filter(code=>enabledCodes.has(code))):new EffectivePermissionSet(storedCodes)}catch(e){loginStatus.textContent='Não foi possível carregar as permissões. Acesso bloqueado por segurança.';await sb.auth.signOut({scope:'global'});return}
  perfil=data;
- if(!permissionCatalog.some(x=>permissionForScreen(x.screen_code))){perfil=null;loginStatus.textContent='Nenhuma tela está liberada para esta conta. Fale com o administrador.';await sb.auth.signOut();return}
+ if(data.perfil!=='admin'&&!permissionCatalog.some(x=>permissionForScreen(x.screen_code))){perfil=null;loginStatus.textContent='Nenhuma tela está liberada para esta conta. Fale com o administrador.';await sb.auth.signOut();return}
  document.body.classList.toggle('driver-mode',data.perfil==='motorista');login.classList.add('hidden');app.classList.remove('hidden');
  nomeTopo.textContent=data.nome||user.email;perfilTopo.textContent=(data.perfil||'').toUpperCase();
   refreshUserCreationPanel();
@@ -344,7 +347,7 @@ async function iniciar(user){
  document.querySelectorAll('#navMenu [onclick^="menuNavAcao("]').forEach(button=>{const action=button.getAttribute('onclick').match(/menuNavAcao\('([^']+)'\)/)?.[1],code=action==='failure'?'rotaIntegrada.delivery_attempt':(['waze','google_maps'].includes(action)?'rotaIntegrada.navigate':action==='reorder'?'rotaIntegrada.reorder':null);if(code)button.hidden=!permissionCodes.has(code)});
  document.querySelectorAll('#config button').forEach(button=>button.hidden=!permissionCodes.has('config.test_integrations'));
  document.querySelector('#config a[href*="supabase.com/dashboard"]')?.classList.toggle('hidden',!(data.perfil==='admin'&&permissionCodes.has('config.edit')));
- const first=permissionCatalog.find(x=>permissionForScreen(x.screen_code))?.screen_code;
+ const first=isActiveAdmin()?'dashboard':permissionCatalog.find(x=>permissionForScreen(x.screen_code))?.screen_code;
  if(first==='dashboard')show('dashboard');
  else if(temAcessoTela('entregas')){show('entregas');await carregarEntregas()}
  else if(first)show(first);
@@ -750,8 +753,8 @@ function esc(v=''){return String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt
 window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get motoristas(){return motoristasCache},get entregas(){return entregasCache},get navigationActive(){return navAtiva},get session(){return sb.auth.getSession()},hasPermission:(code)=>permissionCodes.has(code),hasScreenAccess:temAcessoTela,show,carregarEntregas,carregarUsuarios};
 (async()=>{let {data}=await sb.auth.getSession();if(data.session)await iniciar(data.session.user)})();
 </script>
-<script src="global-driver-core.js?v=manifest-auto-constraints-20261216"></script>
-<script src="global-driver-manifests.js?v=active-motorist-options-20261216"></script>
+<script src="global-driver-core.js?v=unlinked-appointment-provisional-release-20261216"></script>
+<script src="global-driver-manifests.js?v=unlinked-appointment-provisional-release-20261216"></script>
 
 <script>
 (() => {

@@ -1,0 +1,49 @@
+# Snapshot pré-implantação — Global Driver
+
+Data/hora da captura: 2026-12-16 22:46 (America/Sao_Paulo)
+Projeto Supabase confirmado: `gdlgceoliupjinkgunxe` (ACTIVE_HEALTHY, us-east-1).
+Escopo: somente funções SQL e `global-manifestos` do Global Driver.
+
+## Edge Function em produção
+
+- Slug: `global-manifestos`
+- Versão: `16`
+- `verify_jwt`: `true`
+- SHA-256 do bundle de produção: `d91e30650bd4b9758f2c2a9101c4e676b7169599bf6f70afd5f2fc77cad381b1`
+- Os arquivos `index.ts` e `global-driver-core.js` retornados pelo Supabase MCP coincidem byte a byte com `/tmp/global-driver-backups/global-manifestos-v16/`.
+- SHA-256 dos arquivos recuperáveis: `index.ts` `29441be4a1e8af156d8e47bb5300951e38cf324530f7bf1c71d722dca875a6ee`; `global-driver-core.js` `bd4e26b93074458726b6b7015c8f5b87a4b1e2c747d17de9bf0688d1a5efde81`.
+
+## Funções SQL e ACLs pré-migration
+
+Capturado por consulta somente leitura a `pg_proc` no projeto acima. MD5 é de `pg_get_functiondef`; ACL é o valor literal de `proacl`.
+
+| Função | Assinatura | MD5 da definição | ACL |
+|---|---|---|---|
+| `global_driver_has_permission` | `(p_permission_code text)` | `4dfa23f244c920a75537030e5faed1e2` | `postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres` |
+| `global_driver_user_has_permission` | `(p_user_id uuid, p_permission_code text)` | `787b94c3229e0a44b0305efae24d864c` | `postgres=X/postgres,service_role=X/postgres` |
+| `global_manifesto_aplicar_rota` | `(p_ator uuid, p_manifesto uuid, p_rota jsonb)` | `4b6bbcbbd6dbc82819f2a8e6a019c2c6` | `postgres=X/postgres,service_role=X/postgres` |
+| `global_manifesto_liberar` | `(p_ator uuid, p_manifesto uuid, p_rota uuid)` | `5f3c9b319bc222bebb33f0b1f257b67d` | `postgres=X/postgres,service_role=X/postgres` |
+| `global_manifesto_planejar` | `(p_ator uuid, p_manifesto uuid, p_rota jsonb)` | `5fd0296e4173707114ebfe541fd38af1` | `postgres=X/postgres,service_role=X/postgres` |
+
+O helper `global_manifesto_provisional_appointment_count(uuid)` não existia no momento do snapshot. O histórico de migrations não continha a migration `20261217020000`; migrations anteriores permaneceram intactas.
+
+## Recuperação
+
+- Snapshot Edge v16: `/tmp/global-driver-backups/global-manifestos-v16/` (arquivos completos e verificados acima).
+- Rollback SQL: `docs/rollback-global-driver-provisional-appointment-release-admin-bypass.sql`.
+- A migration é aditiva, altera definições de funções e cria apenas um helper SQL; não altera dados operacionais.
+
+## Pós-migration / pré-deploy Edge
+
+- A migration `global_driver_provisional_appointment_release_admin_bypass` foi aplicada com sucesso pelo Supabase MCP no projeto `gdlgceoliupjinkgunxe`, registrada no histórico sob a versão `20261217015113`.
+- `global_manifesto_provisional_appointment_count(uuid)` foi criada; ACL: `postgres=X/postgres`.
+- Verificação `has_function_privilege`: `anon=false`, `authenticated=false`, `service_role=false` para o helper.
+- MD5s pós-migration de `pg_get_functiondef`, com ACLs preservadas:
+  - `global_driver_has_permission(text)`: `ff4ad2f756fdce1bb29cdc489e5c872d`; ACL `postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres`.
+  - `global_driver_user_has_permission(uuid,text)`: `310ed87b227505c2b506188f50ac1f4f`; ACL `postgres=X/postgres,service_role=X/postgres`.
+  - `global_manifesto_aplicar_rota(uuid,uuid,jsonb)`: `30a84695f4ed9cd04c371ecd4fd39f26`; ACL `postgres=X/postgres,service_role=X/postgres`.
+  - `global_manifesto_planejar(uuid,uuid,jsonb)`: `8d7ed32799cb79cbb4e078bd7e691932`; ACL `postgres=X/postgres,service_role=X/postgres`.
+  - `global_manifesto_liberar(uuid,uuid,uuid)`: `553ccc7e9770b14b60155570090a612d`; ACL `postgres=X/postgres,service_role=X/postgres`.
+- As migrations anteriores, incluindo as migrações de permissões e a RPC de motoristas ativos, permanecem registradas; a migration 041/050/055 não foi reaplicada.
+- Edge Function ainda em v16 (`verify_jwt=true`) no instante desta nota; nenhuma versão nova foi publicada ainda.
+- Bundles temporários sem bundling, gerados com esbuild e testados: `/tmp/global-manifestos-index.min.js` (67,749 bytes) e `/tmp/global-driver-core.min.js` (42,517 bytes). O núcleo minificado foi carregado em Node e confirmou exportação do helper. Código-fonte permanece no repositório.

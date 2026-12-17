@@ -56,6 +56,23 @@
     }
   }
 
+  function isSafeUnlinkedAppointment(input) {
+    const item = input && typeof input === 'object' ? input : {};
+    if (item.required !== true || item.kind !== 'appointment' || item.scope !== 'unresolved' ||
+        item.association_status !== 'unresolved' || item.manifesto_entrega_id || item.target_invoice_id) return false;
+    const reference = clean(item.reference);
+    const evidence = clean(item.original_text);
+    const atLocal = String(item.at_local || (item.date && item.time ? `${item.date}T${item.time}` : ''));
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(atLocal);
+    if (!reference || !evidence || !evidence.toLocaleLowerCase('pt-BR').includes(reference.toLocaleLowerCase('pt-BR')) || !match) return false;
+    const [year, month, day, hour, minute, second] = match.slice(1).map((part) => Number(part || 0));
+    if (!validTime(hour, minute)) return false;
+    const calendarDate = new Date(Date.UTC(year, month - 1, day));
+    if (calendarDate.getUTCFullYear() !== year || calendarDate.getUTCMonth() !== month - 1 || calendarDate.getUTCDate() !== day) return false;
+    return Number.isFinite(businessEpoch(atLocal)) && second >= 0 && second <= 59;
+  }
+
+
   function validTime(hour, minute = 0) {
     if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
     return `${pad(hour)}:${pad(minute)}`;
@@ -1054,5 +1071,5 @@
         : candidate.target_index === restriction.target_index));
   }
 
-  return Object.freeze({ fold, clean, manifestRouteLocation, externalNavigationUrl, businessEpoch, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, extractOcrManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid, documentRestrictionEvidenceMatches });
+  return Object.freeze({ fold, clean, manifestRouteLocation, externalNavigationUrl, businessEpoch, isSafeUnlinkedAppointment, parseOperationalNotes, restoreSafetyEquipmentRule, findExplicitOrderInvoice, groupPdfTextItems, findExplicitInvoiceNumbers, extractManifestHeader, extractOcrManifestHeader, matchOrderRestrictions, durationValue, routeMatrixFromElements, provisionalSequence, solveRoute, evaluateSequence, evaluateReorder, validateParkedLocation, duplicateByHash, suggestCompatibleStopGroups, buildDriverTripView, restrictionAssociationAudited, restrictionAssociationShapeValid, documentRestrictionEvidenceMatches });
 });

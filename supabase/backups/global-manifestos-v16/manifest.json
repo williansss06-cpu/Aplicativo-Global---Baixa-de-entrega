@@ -1,0 +1,11 @@
+{
+  "project_id": "gdlgceoliupjinkgunxe",
+  "function": "global-manifestos",
+  "version": 16,
+  "verify_jwt": true,
+  "ezbr_sha256": "d91e30650bd4b9758f2c2a9101c4e676b7169599bf6f70afd5f2fc77cad381b1",
+  "files": {
+    "index.ts": "29441be4a1e8af156d8e47bb5300951e38cf324530f7bf1c71d722dca875a6ee",
+    "global-driver-core.js": "bd4e26b93074458726b6b7015c8f5b87a4b1e2c747d17de9bf0688d1a5efde81"
+  }
+}
