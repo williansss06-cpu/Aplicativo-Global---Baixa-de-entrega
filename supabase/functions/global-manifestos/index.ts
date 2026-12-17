@@ -52,6 +52,100 @@ function hashHex(buffer: ArrayBuffer) {
   return [...new Uint8Array(buffer)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
+
+// Push is deliberately opt-in on the server. Never put a service account key in the app or repository.
+// The notification payload has no message content, recipient name, address or fiscal data.
+function pushBase64Url(bytes: Uint8Array) {
+  return btoa(String.fromCharCode(...bytes)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+let pushAccessCache: {project: string; client: string; access: string; expires: number} | null = null;
+async function firebasePushCredential() {
+  const raw = Deno.env.get("GLOBAL_DRIVER_FCM_SERVICE_ACCOUNT_JSON") || "";
+  const account = JSON.parse(raw);
+  const project = String(account.project_id || "");
+  const client = String(account.client_email || "");
+  if (!/^[a-z][a-z0-9-]{4,62}$/.test(project) || !client.endsWith(".gserviceaccount.com") || typeof account.private_key !== "string") {
+    throw new Error("invalid FCM service account configuration");
+  }
+  const now = Math.floor(Date.now() / 1000);
+  if (pushAccessCache?.project === project && pushAccessCache.client === client && pushAccessCache.expires > now + 60) {
+    return {project, access:pushAccessCache.access};
+  }
+  const enc = new TextEncoder();
+  const claims = {iss:client, scope:"https://www.googleapis.com/auth/firebase.messaging", aud:"https://oauth2.googleapis.com/token", iat:now, exp:now+300};
+  const input = pushBase64Url(enc.encode(JSON.stringify({alg:"RS256",typ:"JWT"}))) + "." + pushBase64Url(enc.encode(JSON.stringify(claims)));
+  const key = Uint8Array.from(atob(account.private_key.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g,"")), (c) => c.charCodeAt(0));
+  const cryptoKey = await crypto.subtle.importKey("pkcs8", key, {name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"}, false, ["sign"]);
+  const signed = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", cryptoKey, enc.encode(input)));
+  const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+    method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded"},
+    body:new URLSearchParams({grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion:input+"."+pushBase64Url(signed)}),
+    signal:AbortSignal.timeout(7000),
+  });
+  if (!tokenResponse.ok) throw new Error("FCM authentication unavailable: "+tokenResponse.status);
+  const result = await tokenResponse.json();
+  if (typeof result.access_token !== "string" || !result.access_token) throw new Error("FCM authentication response invalid");
+  pushAccessCache = {project, client, access:result.access_token, expires:now+Math.min(Number(result.expires_in)||300,3600)};
+  return {project, access:result.access_token};
+}
+async function notifyAssignedDriver(db: any, manifestId: string, event: "message" | "released", messageId?: string) {
+  if (!uuid(manifestId) || (event === "message" && !uuid(messageId))) return;
+  // Recheck current assignment, active state and permission independently of the sender.
+  const {data:manifest,error:manifestError}=await db.from("global_manifestos").select("id,motorista_id,status")
+    .eq("id",manifestId).in("status",["released","in_progress"]).maybeSingle();
+  if(manifestError || !manifest || !uuid(manifest.motorista_id)) return;
+  const driverId=manifest.motorista_id;
+  if(event==="message"){
+    const {data:m,error}=await db.from("global_manifesto_mensagens").select("id,recipient_user_id,read_at")
+      .eq("id",messageId).eq("manifesto_id",manifestId).maybeSingle();
+    if(error || !m || m.recipient_user_id!==driverId || m.read_at) return;
+  }
+  const {data:profile,error:profileError}=await db.from("global_entrega_usuarios").select("ativo,perfil")
+    .eq("user_id",driverId).maybeSingle();
+  if(profileError || profile?.ativo!==true || profile.perfil!=="motorista") return;
+  const {data:permitted,error:permissionError}=await db.rpc("global_driver_user_has_permission",{
+    p_user_id:driverId,p_permission_code:"rotaIntegrada.receive_notifications",
+  });
+  if(permissionError || permitted!==true) return;
+  const {data:tokens,error:tokenError}=await db.from("global_driver_push_tokens").select("id,token,device_id")
+    .eq("user_id",driverId).eq("platform","android").is("revoked_at",null)
+    .gte("updated_at",new Date(Date.now()-90*86400000).toISOString()).order("updated_at",{ascending:false}).limit(10);
+  if(tokenError || !tokens?.length) return;
+  const credential=await firebasePushCredential();
+  const seen = new Set<string>();
+  for (const row of tokens) {
+    if (!row.token || seen.has(row.token)) continue; seen.add(row.token);
+    // A shared device could have been rebound while the notification was queued.
+    const {data:binding,error:bindingError}=await db.from("global_driver_push_tokens").select("id")
+      .eq("id",row.id).eq("user_id",driverId).is("revoked_at",null).maybeSingle();
+    if(bindingError || !binding) continue;
+    const payload={message:{
+      token:row.token,
+      notification:{title:"Global Driver",body:event==="message"?"Nova mensagem da Central. Consulte quando estiver parado em local seguro.":"Nova viagem disponível. Abra o aplicativo quando estiver em local seguro."},
+      data:{type:event==="message"?"manifest_message":"manifest_released",manifest_id:manifestId,...(messageId?{message_id:messageId}:{})},
+      android:{priority:"HIGH",ttl:"900s",notification:{channel_id:"global_driver_operational",sound:"default",visibility:"PRIVATE"}},
+    }};
+    try{
+      const res=await fetch("https://fcm.googleapis.com/v1/projects/"+credential.project+"/messages:send",{
+        method:"POST",headers:{"Authorization":"Bearer "+credential.access,"Content-Type":"application/json"},
+        body:JSON.stringify(payload),signal:AbortSignal.timeout(7000),
+      });
+      if(!res.ok){
+        const errorBody=await res.json().catch(()=>null);
+        const unregistered=Array.isArray(errorBody?.error?.details)&&errorBody.error.details.some((d:any)=>d?.errorCode==="UNREGISTERED");
+        if(unregistered) await db.from("global_driver_push_tokens").update({revoked_at:new Date().toISOString()}).eq("id",row.id).eq("user_id",driverId).is("revoked_at",null);
+        console.warn("[global-driver-push] provider status",res.status);
+      }
+    }catch(_){console.warn("[global-driver-push] provider unavailable");}
+  }
+}
+function queueDriverPush(db: any, manifestId: string, event: "message" | "released", messageId?: string) {
+  if(Deno.env.get("GLOBAL_DRIVER_FCM_ENABLED")!=="true" || !Deno.env.get("GLOBAL_DRIVER_FCM_SERVICE_ACCOUNT_JSON")) return;
+  const runtime=(globalThis as any).EdgeRuntime;
+  if(typeof runtime?.waitUntil!=="function") return;
+  runtime.waitUntil(notifyAssignedDriver(db,manifestId,event,messageId).catch(()=>console.warn("[global-driver-push] notification not dispatched")));
+}
+
 async function getNativeSessionState(db: any, userId: string, deviceId: unknown, sessionId: unknown) {
   if (!uuid(deviceId) || !uuid(sessionId)) return null;
   const { data, error } = await db.from("global_driver_location_sessions").select("id,ended_at")
@@ -860,10 +954,9 @@ Deno.serve(async (req: Request) => {
       const token = String(body.token || "").trim();
       if (!["android", "ios"].includes(platform) || token.length < 20 || token.length > 4096) throw Object.assign(new Error("Plataforma ou token push inválido"), { status: 400 });
       const tokenHash = hashHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
-      const { error } = await db.from("global_driver_push_tokens").upsert({
-        user_id: user.id, device_id: body.device_id, platform, token, token_hash: tokenHash,
-        updated_at: new Date().toISOString(), revoked_at: null,
-      }, { onConflict: "user_id,device_id,token_hash" });
+      const { error } = await db.rpc("global_driver_bind_push_device", {
+        p_user_id:user.id, p_device_id:body.device_id, p_platform:platform, p_token:token, p_token_hash:tokenHash,
+      });
       if (error) throw Object.assign(new Error("Não foi possível registrar o dispositivo para notificações"), { status: 409 });
       return response(req, { ok: true, registered: true });
     }
@@ -1018,6 +1111,7 @@ Deno.serve(async (req: Request) => {
       if(!uuid(recipient))throw Object.assign(new Error("Destinatário da conversa indisponível"),{status:409});
       const {data,error}=await db.from("global_manifesto_mensagens").insert({manifesto_id:manifest.id,sender_user_id:user.id,recipient_user_id:recipient,body:text}).select("id,manifesto_id,sender_user_id,recipient_user_id,body,created_at,received_at,read_at").single();
       if(error)throw Object.assign(new Error("A mensagem não pôde ser enviada"),{status:409});
+      if(isCentral && data?.id) queueDriverPush(db,manifest.id,"message",data.id);
       return response(req,{ok:true,message:data});
     }
 
@@ -1241,6 +1335,7 @@ Deno.serve(async (req: Request) => {
       if (!restrictionsResolved(detailData)) throw Object.assign(new Error("Há restrições obrigatórias sem associação confirmada, horário aplicado ou auditoria administrativa válida"), { status: 409 });
       const { data, error } = await db.rpc("global_manifesto_liberar", { p_ator: user.id, p_manifesto: manifest.id, p_rota: body.route_id });
       if (error) throw Object.assign(new Error("Liberação recusada; revise restrições, duplicidades e checklist"), { status: 409 });
+      if (!["released","in_progress"].includes(manifest.status)) queueDriverPush(db,manifest.id,"released");
       return response(req, { ok: true, released_invoices: data });
     }
 

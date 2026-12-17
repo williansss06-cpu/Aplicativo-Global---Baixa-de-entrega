@@ -1,0 +1,10 @@
+{
+  "name": "@global-driver/background-location",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plugin Capacitor local de localização em background, fila offline e sincronização idempotente do Global Driver.",
+  "capacitor": {
+    "android": { "src": "android" },
+    "ios": { "src": "ios" }
+  }
+}
