@@ -395,7 +395,8 @@
   };
   const invoiceOptions = (selected = '') => '<option value="">Escolha somente para resolver esta exceção</option>' + state.invoices.map((n, i) => `<option value="${i}" ${String(i)===String(selected)?'selected':''}>NF ${esc(n.invoice_number || `sem número (${i+1})`)} — ${esc(n.recipient || 'destinatário')}</option>`).join('');
   const ruleLabel = (kind) => ({ appointment:'Agendamento', deadline:'Prazo limite', safety_equipment:'Equipamentos de segurança', vehicle_context_review:'Contexto do veículo', unresolved:'Regra não identificada' }[kind] || kind || 'Restrição');
-  const associationLabel = (rule) => rule.association_status==='not_applicable' ? 'Não aplicável' : rule.association_status==='matched_from_document' ? 'Identificado no PDF' : rule.association_status==='confirmed' ? 'Revisado pelo administrador' : 'Revisão necessária';
+  const isGuidanceOnlyAppointment = (rule) => core.isSafeUnlinkedAppointment({ required:rule.required!==false,kind:rule.kind,scope:rule.scope,association_status:rule.association_status,reference:rule.order_number||rule.excluded_order_number||rule.invoice_number,original_text:rule.original_text||state.form?.original_observations,at_local:rule.at_local||(rule.date&&rule.time?`${rule.date}T${rule.time}`:'') });
+  const associationLabel = (rule) => isGuidanceOnlyAppointment(rule) ? 'Orientação operacional (sem NF vinculada)' : rule.association_status==='not_applicable' ? 'Não aplicável' : rule.association_status==='matched_from_document' ? 'Identificado no PDF' : rule.association_status==='confirmed' ? 'Revisado pelo administrador' : 'Revisão necessária';
   const ruleGroups = () => {
     const groups=[];
     state.rules.forEach((rule,index)=>{
@@ -421,20 +422,21 @@
   const renderRuleGroup = (group, groupIndex) => {
     const related=group.indices.map((i)=>state.rules[i]);
     const needsInvoice=related.some((rule)=>['appointment','deadline'].includes(rule.kind));
-    const needsManualTarget=needsInvoice&&related.some((rule)=>rule.scope!=='manifesto')&&(group.target_index===null||group.target_conflict||related.some((rule)=>rule.association_status==='unresolved'));
+    const needsManualTarget=needsInvoice&&related.some((rule)=>rule.scope!=='manifesto')&&(group.target_index===null||group.target_conflict||related.some((rule)=>rule.association_status==='unresolved'))&&related.some((rule)=>!isGuidanceOnlyAppointment(rule));
     const canResolveManually=legacy.perfil?.perfil==='admin';
     const selector=needsManualTarget&&canResolveManually?`<label class="gd-rule-target">Corrigir associação${group.reference?` do pedido ${esc(group.reference)}`:''} <span class="gd-muted">Nenhum vínculo foi presumido. Selecione a NF somente após conferir o documento; a resolução será auditada.</span><select data-gd-rule-group="${groupIndex}">${invoiceOptions(group.target_index??'')}</select></label>`:'';
     const manualNotice=needsManualTarget&&!canResolveManually?'<div class="gd-alert">Esta exceção exige revisão administrativa; nenhuma NF foi vinculada.</div>':'';
     return `<section class="gd-rule-group">${selector}${manualNotice}${group.indices.map((index)=>{
       const rule=state.rules[index],assoc=rule.association_status||'unresolved',hasTime=['appointment','deadline'].includes(rule.kind);
+      const guidanceOnly=isGuidanceOnlyAppointment(rule);
       const valueDate=rule.date||(rule.at_local||'').slice(0,10),valueTime=rule.time||(rule.at_local||'').slice(11,16);
       const timeLabel=valueDate&&valueTime?`${valueDate} ${valueTime}`:'Data/hora não identificada';
       const timeEdit=hasTime?`<details class="gd-rule-source" ${!valueDate||!valueTime?'open':''}><summary>${!valueDate||!valueTime?'Informar dado ausente':'Corrigir data ou hora (opcional)'}</summary><div class="gd-rule-datetime"><label>Data<input type="date" data-gd-rule-date="${index}" value="${esc(valueDate)}"></label><label>Hora<input type="time" data-gd-rule-time="${index}" value="${esc(valueTime)}"></label></div></details>`:'';
       const contextReview=rule.kind==='vehicle_context_review'?`<details class="gd-rule-source" open><summary>Revisão necessária do contexto do veículo</summary><label>Interpretação após conferir o PDF<select data-gd-context-review="${index}"><option value="">Pendente de confirmação</option><option value="ppe_only" ${rule.manual_resolution==='ppe_only'?'selected':''}>Confirmo que esta menção não exige tipo de veículo; o requisito de EPI permanece</option></select></label></details>`:'';
       const equipment=rule.kind==='safety_equipment'&&(rule.items||[]).length?`<span class="gd-tag">${esc((rule.items||[]).join(', '))}</span>`:'';
-      const reason=assoc==='unresolved'?`<div class="gd-alert danger">${esc(rule.association_reason||'Não foi possível identificar uma única NF para esta regra. Nenhum vínculo foi criado automaticamente.')}</div>`:'';
+      const reason=assoc==='unresolved'?guidanceOnly?'<div class="gd-muted">A associação à NF não é inequívoca. Agendamento e observação do PDF permanecem como orientação operacional; nenhuma NF foi presumida.</div>':`<div class="gd-alert danger">${esc(rule.association_reason||'Não foi possível identificar uma única NF para esta regra. Nenhum vínculo foi criado automaticamente.')}</div>`:'';
       const identified=assoc==='matched_from_document'?`<div class="gd-muted">${esc(rule.association_basis==='document_order'?'Pedido identificado no PDF':rule.association_basis==='document_invoice_number'?'NF identificada no PDF':rule.association_basis==='document_order_and_invoice'?'Pedido e NF conferem no PDF':rule.association_basis==='single_invoice_manifest'?'Única NF do manifesto':rule.association_basis==='manifest_scope'?'Prazo aplicado ao manifesto':'Identificação documental única')}</div>`:'';
-      return `<div class="gd-rule-line"><div class="gd-rule-heading"><b>${esc(ruleLabel(rule.kind))}</b><span class="gd-tag ${['unresolved','needs_review'].includes(assoc)?'warn':'ok'}">${esc(associationLabel(rule))}</span></div>${identified}${reason}${equipment}${hasTime?`<div class="gd-muted">${esc(timeLabel)}</div>`:''}${timeEdit}${contextReview}</div>`;
+      return `<div class="gd-rule-line"><div class="gd-rule-heading"><b>${esc(ruleLabel(rule.kind))}</b><span class="gd-tag ${guidanceOnly?'ok':['unresolved','needs_review'].includes(assoc)?'warn':'ok'}">${esc(associationLabel(rule))}</span></div>${identified}${reason}${equipment}${hasTime?`<div class="gd-muted">${esc(timeLabel)}</div>`:''}${timeEdit}${contextReview}</div>`;
     }).join('')}</section>`;
   };
   const renderEditor = async () => {

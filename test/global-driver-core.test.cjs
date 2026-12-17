@@ -92,7 +92,12 @@ test('não associa o pedido 9000001 a uma NF sem prova explícita por documento'
     { invoice_number: '9001002' }
   ]);
   assert.ok(rules.filter((rule) => ['appointment', 'deadline'].includes(rule.kind)).every((rule) => rule.association_status === 'unresolved'));
-  assert.ok(rules.filter((rule) => ['appointment', 'deadline'].includes(rule.kind)).every((rule) => rule.requires_admin_confirmation));
+  const appointment = rules.find((rule) => rule.kind === 'appointment');
+  const deadline = rules.find((rule) => rule.kind === 'deadline');
+  assert.equal(appointment.requires_human_intervention, false);
+  assert.equal(appointment.requires_admin_confirmation, false);
+  assert.equal(deadline.requires_human_intervention, true);
+  assert.equal(deadline.requires_admin_confirmation, true);
 });
 
 test('observação do Manifesto 57988 mantém 08h e 10h, mas informa ausência de vínculo único sem marcar conflito inexistente', () => {
@@ -109,10 +114,13 @@ test('observação do Manifesto 57988 mantém 08h e 10h, mas informa ausência d
   assert.equal(deadline.time, '10:00');
   for (const rule of [appointment, deadline]) {
     assert.equal(rule.association_status, 'unresolved');
-    assert.equal(rule.requires_human_intervention, true);
     assert.match(rule.association_reason, /Não foi encontrada uma correspondência documental única/);
     assert.doesNotMatch(rule.association_reason, /conflitantes ou repetidas/);
   }
+  assert.equal(appointment.requires_human_intervention, false);
+  assert.equal(appointment.requires_admin_confirmation, false);
+  assert.equal(deadline.requires_human_intervention, true);
+  assert.equal(deadline.requires_admin_confirmation, true);
 });
 
 test('extrai o número 57988 quando o título e o rótulo Nº ficam em linhas espaciais diferentes', () => {

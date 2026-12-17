@@ -38,6 +38,12 @@ O helper `global_manifesto_provisional_appointment_count(uuid)` não existia no 
 - A migration `global_driver_provisional_appointment_release_admin_bypass` foi aplicada com sucesso pelo Supabase MCP no projeto `gdlgceoliupjinkgunxe`, registrada no histórico sob a versão `20261217015113`.
 - `global_manifesto_provisional_appointment_count(uuid)` foi criada; ACL: `postgres=X/postgres`.
 - Verificação `has_function_privilege`: `anon=false`, `authenticated=false`, `service_role=false` para o helper.
+- A execução GitHub Actions `49955648963`, no commit `a5290a1`, compilou o bundle da Edge v17 (107,4 KB; SHA-256 `5f129daeec8f855e3eed279d26720631b4f22b70373b29aef787bdea78429f6b`) e validou sintaxe, mas abortou antes do CLI de deploy porque `SUPABASE_ACCESS_TOKEN` chegou vazio ao job. Nenhum upload foi feito.
+- Consulta `supabase/list_edge_functions` após o evento confirmou `global-manifestos` ACTIVE, versão 16, `verify_jwt=true`, hash `d91e30650bd4b9758f2c2a9101c4e676b7169599bf6f70afd5f2fc77cad381b1`. A interface ainda não foi publicada e nenhum manifesto real foi alterado.
+- A versão local da migration aplicada foi alinhada ao histórico: `20261217015113_global_driver_provisional_appointment_release_admin_bypass.sql`; o registro já existia e não foi reaplicado.
+- Solicitação atual: se um agendamento obrigatório válido não tiver NF identificável inequivocamente, mantê-lo e às observações como orientação, sem exigir vínculo, confirmação manual ou revisão administrativa. Demais bloqueios e permissões ficam inalterados.
+- Build local final da Edge v17 passou no dry-run (bundle de 107,7 KiB; SHA-256 `ccb9ff6af74a1ba9f344a224b98336ce1c8908aafaf74e0df9a020b6d458b2c3`). O dry-run de rollback v16 também passou e os dois hashes dos arquivos-fonte coincidem com o snapshot acima.
+- Testes focalizados de core/associação: 56/56 aprovados. Suíte total: 111/118 aprovados; sete falhas remanescentes são em testes de torre GPS/UI e matriz de permissões, sem arquivos alterados nesta correção.
 - MD5s pós-migration de `pg_get_functiondef`, com ACLs preservadas:
   - `global_driver_has_permission(text)`: `ff4ad2f756fdce1bb29cdc489e5c872d`; ACL `postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres`.
   - `global_driver_user_has_permission(uuid,text)`: `310ed87b227505c2b506188f50ac1f4f`; ACL `postgres=X/postgres,service_role=X/postgres`.

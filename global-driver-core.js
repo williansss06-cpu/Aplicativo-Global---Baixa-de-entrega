@@ -597,7 +597,11 @@
         return { ...rule, target_index: null, association_status: 'matched_from_document', association_source: 'document', association_basis: 'manifest_scope', requires_human_intervention: !(rule.date && rule.time), requires_admin_confirmation: false };
       }
       const reason = ambiguous ? 'A observação ou o PDF contém referências conflitantes ou repetidas.' : reference || invoiceReference ? 'Não foi encontrada uma correspondência documental única para o pedido ou a NF.' : 'A observação não identifica qual NF recebe o compromisso.';
-      return { ...rule, scope: rule.kind === 'deadline' && rule.scope === 'manifesto' ? 'manifesto' : 'unresolved', target_index: null, matched_invoice_index: null, linked_invoice_numbers: [], excluded_invoice_number: null, association_status: 'unresolved', association_source: null, association_basis: null, association_reason: reason, requires_human_intervention: true, requires_admin_confirmation: true };
+      const unresolved = { ...rule, scope: rule.kind === 'deadline' && rule.scope === 'manifesto' ? 'manifesto' : 'unresolved', target_index: null, matched_invoice_index: null, linked_invoice_numbers: [], excluded_invoice_number: null, association_status: 'unresolved', association_source: null, association_basis: null, association_reason: reason };
+      const guidanceOnly = rule.kind === 'appointment' && isSafeUnlinkedAppointment({ required: rule.required === true, kind: rule.kind,
+        scope: unresolved.scope, association_status: unresolved.association_status, reference: reference || invoiceReference,
+        original_text: rule.original_text, at_local: rule.at_local || (rule.date && rule.time ? `${rule.date}T${rule.time}` : '') });
+      return { ...unresolved, requires_human_intervention: !guidanceOnly, requires_admin_confirmation: !guidanceOnly };
     });
   }
 
