@@ -56,7 +56,7 @@ BEGIN
     'vehicle_plate','TEST123','vehicle_type','Fiorino','origin_address','Depósito de teste, Rio de Janeiro/RJ',
     'departure_at','2026-12-01T07:00:00-03:00','duty',jsonb_build_object('max_shift_minutes',720,'max_continuous_drive_minutes',0,'break_minutes',0,'safety_buffer_minutes',17),
     'duty_confirmed',true,'vehicle_confirmed',true,'checklist_confirmed',true,'review_confirmed',true,
-    'original_observations','Observação operacional de teste','source_sha256',v_hash,
+    'original_observations','Observação operacional de teste. Agendamento: recebimento às 10:00.','source_sha256',v_hash,
     'source_pdf_path','manifestos/'||v_manifest::text||'/'||v_hash||'.pdf',
     'stops',jsonb_build_array(
       jsonb_build_object('id',v_stop_a,'recipient','Destinatário A','address','Rua A, 10','city','Rio de Janeiro','state','RJ','service_minutes',10,'confirmed',true,
@@ -64,7 +64,10 @@ BEGIN
       jsonb_build_object('id',v_stop_b,'recipient','Destinatário B','address','Rua B, 20','city','Rio de Janeiro','state','RJ','service_minutes',10,'confirmed',true,
         'invoices',jsonb_build_array(jsonb_build_object('id',v_invoice_b,'invoice_number','1002','series','1','recipient','Destinatário B','address','Rua B, 20','city','Rio de Janeiro','state','RJ')))
     ),
-    'restrictions',jsonb_build_array(jsonb_build_object('kind','appointment','scope','manifesto','required',true,'association_status','unresolved','original_text','Pedido sem associação confirmada'))
+    'restrictions',jsonb_build_array(
+      jsonb_build_object('kind','appointment','scope','manifesto','required',true,'association_status','unresolved','original_text','Recebimento às 10:00'),
+      jsonb_build_object('kind','deadline','scope','manifesto','required',true,'association_status','unresolved','original_text','Prazo obrigatório sem data confirmada')
+    )
   );
   PERFORM public.global_manifesto_salvar_rascunho('10000000-0000-4000-8000-000000000001',v_payload);
   IF (SELECT jornada->>'safety_buffer_minutes' FROM public.global_manifestos WHERE id=v_manifest) <> '17' THEN RAISE EXCEPTION 'TEST_FAILED: safety_buffer_minutes não foi persistido em jornada'; END IF;
@@ -73,17 +76,25 @@ BEGIN
   v_blocked := false;
   BEGIN
     PERFORM public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,v_route);
-  EXCEPTION WHEN OTHERS THEN v_blocked := true;
+  EXCEPTION WHEN OTHERS THEN v_blocked := position('restrição obrigatória' in lower(SQLERRM)) > 0;
   END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'TEST_FAILED: planejamento aceitou restrição obrigatória não resolvida'; END IF;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'TEST_FAILED: planejamento aceitou prazo obrigatório não resolvido'; END IF;
 
-  v_payload := jsonb_set(v_payload,'{restrictions}','[]'::jsonb);
+  v_payload := jsonb_set(v_payload,'{restrictions}',jsonb_build_array(
+    jsonb_build_object('kind','appointment','scope','manifesto','required',true,'association_status','unresolved','original_text','Recebimento às 10:00')
+  ));
   PERFORM public.global_manifesto_salvar_rascunho('10000000-0000-4000-8000-000000000001',v_payload);
   SELECT jsonb_agg(to_jsonb(id) ORDER BY sequencia) INTO v_sequence FROM public.global_manifesto_paradas WHERE manifesto_id=v_manifest;
   v_route := jsonb_build_object('feasible',true,'source','google_routes_api','sequence',v_sequence,'arrivals','[]'::jsonb,'metrics',jsonb_build_object('legs','[]'::jsonb,'violations','[]'::jsonb),'traffic_aware',true);
   v_route_id := public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,v_route);
   v_release_count := public.global_manifesto_liberar('10000000-0000-4000-8000-000000000001',v_manifest,v_route_id);
   IF v_release_count <> 2 THEN RAISE EXCEPTION 'TEST_FAILED: liberação atômica não criou duas NFs'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.global_manifesto_restricoes WHERE manifesto_id=v_manifest AND tipo='appointment' AND associacao_status='unresolved' AND manifesto_entrega_id IS NULL) THEN
+    RAISE EXCEPTION 'TEST_FAILED: associação pendente de appointment foi alterada para liberar';
+  END IF;
+  IF (SELECT observacoes_originais FROM public.global_manifestos WHERE id=v_manifest) <> 'Observação operacional de teste. Agendamento: recebimento às 10:00.' THEN
+    RAISE EXCEPTION 'TEST_FAILED: observações originais não foram preservadas integralmente';
+  END IF;
   IF (SELECT status FROM public.global_manifestos WHERE id=v_manifest) <> 'released' THEN RAISE EXCEPTION 'TEST_FAILED: status inicial após release incorreto'; END IF;
   v_change := public.global_manifesto_iniciar('10000000-0000-4000-8000-000000000002',v_manifest);
   IF v_change->>'status' <> 'in_progress' OR coalesce((v_change->>'already_started')::boolean,true) THEN RAISE EXCEPTION 'TEST_FAILED: início do manifesto não foi gravado'; END IF;
@@ -355,7 +366,7 @@ END $$;
 SELECT 'PASS: rascunho parcial com guardas de planejamento e liberação' AS result;
 
 
--- Rota manual_review: libera somente dados conferidos, preserva restrições obrigatórias,
+-- Rota manual_review: libera somente dados conferidos, ignora agendamento informativo,
 -- não persiste ETA/distância e permite recálculo administrativo apenas antes do início.
 DO $$
 DECLARE
@@ -383,12 +394,12 @@ BEGIN
     'departure_at','2026-12-01T07:00:00-03:00',
     'duty',jsonb_build_object('max_shift_minutes',720,'max_continuous_drive_minutes',0,'break_minutes',0,'safety_buffer_minutes',0),
     'duty_confirmed',true,'vehicle_confirmed',true,'checklist_confirmed',true,'review_confirmed',true,
-    'original_observations','Agendamento obrigatório da entrega A às 08:00; conferido pelo administrador.',
+    'original_observations','Agendamento da entrega A às 08:00. Orientação operacional original.',
     'source_sha256',v_hash,'source_pdf_path','manifestos/'||v_manifest::text||'/'||v_hash||'.pdf',
     'stops',jsonb_build_array(
-      jsonb_build_object('id',v_stop_a,'recipient','Destinatário A','address','Rua A, 10','city','Guarulhos','state','SP','service_minutes',10,'window_start','2026-12-01T11:00:00Z','confirmed',true,
+      jsonb_build_object('id',v_stop_a,'recipient','Destinatário A','address','Rua A, 10','city','Guarulhos','state','SP','service_minutes',10,'confirmed',true,
         'invoices',jsonb_build_array(jsonb_build_object('id',v_invoice_a,'invoice_number','3001','series','1','recipient','Destinatário A','address','Rua A, 10','city','Guarulhos','state','SP'))),
-      jsonb_build_object('id',v_stop_b,'recipient','Destinatário B','address','Rua B, 20','city','Guarulhos','state','SP','service_minutes',10,'window_start','2026-12-01T12:00:00Z','confirmed',true,
+      jsonb_build_object('id',v_stop_b,'recipient','Destinatário B','address','Rua B, 20','city','Guarulhos','state','SP','service_minutes',10,'confirmed',true,
         'invoices',jsonb_build_array(jsonb_build_object('id',v_invoice_b,'invoice_number','3002','series','1','recipient','Destinatário B','address','Rua B, 20','city','Guarulhos','state','SP')))
     ),
     'restrictions',jsonb_build_array(jsonb_build_object('kind','appointment','scope','manifesto','required',true,'association_status','unresolved','original_text','Agendamento obrigatório sem vínculo confirmado'))
@@ -402,15 +413,6 @@ BEGIN
       'distance_meters',NULL,'estimated_completion_at',NULL,'legs','[]'::jsonb,'pauses','[]'::jsonb,
       'violations','[]'::jsonb,'blockers',jsonb_build_array('Rota ainda não validada; não há horários estimados.'),'geometry',NULL)
   );
-  v_blocked := false;
-  BEGIN
-    PERFORM public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,v_route);
-  EXCEPTION WHEN OTHERS THEN v_blocked := position('restrição obrigatória' in lower(SQLERRM))>0;
-  END;
-  IF NOT v_blocked THEN RAISE EXCEPTION 'TEST_FAILED: rota provisória liberou restrição obrigatória não confirmada'; END IF;
-
-  v_payload := jsonb_set(v_payload,'{restrictions}','[]'::jsonb);
-  PERFORM public.global_manifesto_salvar_rascunho('10000000-0000-4000-8000-000000000001',v_payload);
   v_blocked := false;
   BEGIN
     PERFORM public.global_manifesto_planejar('10000000-0000-4000-8000-000000000001',v_manifest,
@@ -435,7 +437,10 @@ BEGIN
   IF v_release_count <> 2 OR v_status <> 'released' OR v_link_count <> 2 THEN
     RAISE EXCEPTION 'TEST_FAILED: liberação manual_review retornou deliveries=%, status=%, vínculos=%',v_release_count,v_status,v_link_count;
   END IF;
-  RAISE NOTICE 'PASS: rota manual_review liberada sem ETA, com restrição obrigatória protegida';
+  IF NOT EXISTS (SELECT 1 FROM public.global_manifesto_restricoes WHERE manifesto_id=v_manifest AND tipo='appointment' AND associacao_status='unresolved' AND manifesto_entrega_id IS NULL) THEN
+    RAISE EXCEPTION 'TEST_FAILED: appointment não associado deixou de ser apenas informativo';
+  END IF;
+  RAISE NOTICE 'PASS: rota manual_review liberada sem ETA com appointment não associado e observação preservada';
 END $$;
 
 BEGIN;

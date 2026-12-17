@@ -40,15 +40,19 @@ function routeInput(overrides = {}) {
 test('observação de referência extrai pedido, agendamento, prazo, veículo e checklist sem reinterpretar códigos opacos', () => {
   const parsed = core.parseOperationalNotes(sampleObservation);
   assert.equal(parsed.order_number, '9000001');
-  assert.equal(parsed.appointment_at_local, '2027-02-15T08:00');
+  assert.equal(parsed.appointment_at_local, undefined);
   assert.equal(parsed.deadline_time, '10:00');
   assert.equal(parsed.vehicle_type, 'FIORINO');
   assert.match(parsed.original, /123 KM - RL TEST-RL - RT TEST-RT - GPX/);
   const appointment = parsed.rules.find((rule) => rule.kind === 'appointment');
   const deadline = parsed.rules.find((rule) => rule.kind === 'deadline');
   const equipment = parsed.rules.find((rule) => rule.kind === 'safety_equipment');
-  assert.equal(appointment.association_status, 'unresolved');
-  assert.equal(appointment.order_number, '9000001');
+  assert.equal(appointment.association_status, 'not_applicable');
+  assert.equal(appointment.scope, 'informational');
+  assert.equal(appointment.required, false);
+  assert.equal(appointment.at_local, undefined);
+  assert.equal(appointment.order_number, undefined);
+  assert.equal(appointment.invoice_number, undefined);
   assert.equal(deadline.scope, 'all_except_order');
   assert.equal(deadline.time, '10:00');
   assert.deepEqual(equipment.roles, ['motorista', 'ajudante']);
@@ -85,17 +89,24 @@ test('pedido só aponta para uma NF quando a referência documental é explícit
   assert.equal(core.findExplicitOrderInvoice('5208905', invoices, true), null);
 });
 
-test('não associa o pedido 9000001 a uma NF sem prova explícita por documento', () => {
+test('agendamento não recebe NF nem exige revisão; prazo explícito segue como restrição', () => {
   const parsed = core.parseOperationalNotes(sampleObservation);
   const rules = core.matchOrderRestrictions(parsed, [
     { invoice_number: '9001001' },
     { invoice_number: '9001002' }
   ]);
-  assert.ok(rules.filter((rule) => ['appointment', 'deadline'].includes(rule.kind)).every((rule) => rule.association_status === 'unresolved'));
-  assert.ok(rules.filter((rule) => ['appointment', 'deadline'].includes(rule.kind)).every((rule) => rule.requires_admin_confirmation));
+  const appointment = rules.find((rule) => rule.kind === 'appointment');
+  const deadline = rules.find((rule) => rule.kind === 'deadline');
+  assert.equal(appointment.association_status, 'not_applicable');
+  assert.equal(appointment.target_index, null);
+  assert.deepEqual(appointment.linked_invoice_numbers, []);
+  assert.equal(appointment.requires_human_intervention, false);
+  assert.equal(appointment.requires_admin_confirmation, false);
+  assert.equal(deadline.association_status, 'unresolved');
+  assert.equal(deadline.requires_admin_confirmation, true);
 });
 
-test('observação do Manifesto 57988 mantém 08h e 10h, mas informa ausência de vínculo único sem marcar conflito inexistente', () => {
+test('observação do Manifesto 57988 mantém agendamento informativo e prazo ainda sem associação', () => {
   const notes = '- 408 KM - RL 5083 - RT 14 - GP1 - FIORINO - PEDIDO 5208905 ENTREGA DIA 01/12/26 AS 8HS - ENTREGAR AS\nDEMAIS ATÉ AS 10:00 - KIT EPI OBRIGATORIO PARA MOTO E AJUDANTE SEMPRE, BOTAS/LUVAS/EPIS';
   const parsed = core.parseOperationalNotes(notes);
   const rules = core.matchOrderRestrictions(parsed, [
@@ -104,15 +115,18 @@ test('observação do Manifesto 57988 mantém 08h e 10h, mas informa ausência d
   ]);
   const appointment = rules.find((rule) => rule.kind === 'appointment');
   const deadline = rules.find((rule) => rule.kind === 'deadline');
-  assert.equal(parsed.appointment_at_local, '2026-12-01T08:00');
+  assert.equal(parsed.appointment_at_local, undefined);
   assert.equal(deadline.date, '2026-12-01');
   assert.equal(deadline.time, '10:00');
-  for (const rule of [appointment, deadline]) {
-    assert.equal(rule.association_status, 'unresolved');
-    assert.equal(rule.requires_human_intervention, true);
-    assert.match(rule.association_reason, /Não foi encontrada uma correspondência documental única/);
-    assert.doesNotMatch(rule.association_reason, /conflitantes ou repetidas/);
-  }
+  assert.equal(appointment.association_status, 'not_applicable');
+  assert.equal(appointment.requires_human_intervention, false);
+  assert.equal(appointment.requires_admin_confirmation, false);
+  assert.equal(appointment.target_index, null);
+  assert.equal(appointment.at_local, undefined);
+  assert.equal(deadline.association_status, 'unresolved');
+  assert.equal(deadline.requires_human_intervention, true);
+  assert.match(deadline.association_reason, /Não foi encontrada uma correspondência documental única/);
+  assert.doesNotMatch(deadline.association_reason, /conflitantes ou repetidas/);
 });
 
 test('extrai o número 57988 quando o título e o rótulo Nº ficam em linhas espaciais diferentes', () => {
@@ -126,7 +140,7 @@ test('extrai o número 57988 quando o título e o rótulo Nº ficam em linhas es
   assert.equal(core.extractManifestHeader(lines).manifest_number, '57988');
 });
 
-test('associa a NF com pedido explicitamente documentado e aplica o prazo às demais sem exigir prova em cada NF', () => {
+test('não associa appointment à NF; mantém associação documental somente para prazo', () => {
   const parsed = core.parseOperationalNotes(sampleObservation);
   const rules = core.matchOrderRestrictions(parsed, [
     { invoice_number: '9001001', order_number: '9000001', order_number_source: 'document_explicit' },
@@ -135,40 +149,42 @@ test('associa a NF com pedido explicitamente documentado e aplica o prazo às de
   ]);
   const appointment = rules.find((rule) => rule.kind === 'appointment');
   const deadline = rules.find((rule) => rule.kind === 'deadline');
-  assert.deepEqual(appointment.linked_invoice_numbers, ['9001001']);
+  assert.deepEqual(appointment.linked_invoice_numbers, []);
+  assert.equal(appointment.target_index, null);
+  assert.equal(appointment.association_status, 'not_applicable');
+  assert.equal(appointment.requires_admin_confirmation, false);
   assert.deepEqual(deadline.linked_invoice_numbers, ['9001002', '9001003']);
   assert.equal(deadline.excluded_invoice_number, '9001001');
   assert.equal(deadline.requires_admin_confirmation, false);
-  assert.equal(appointment.association_status, 'matched_from_document');
-  assert.equal(appointment.target_index, 0);
-  assert.equal(appointment.association_basis, 'document_order');
   assert.equal(deadline.association_status, 'matched_from_document');
   assert.equal(deadline.target_index, 0);
 });
 
-test('NF explícita na observação associa automaticamente o compromisso somente à ocorrência única', () => {
+test('número de NF citado na observação não cria vínculo operacional de agendamento', () => {
   const parsed = core.parseOperationalNotes('NF 9001002 ENTREGA DIA 15/02/27 AS 8HS');
-  assert.equal(parsed.rules.find((rule) => rule.kind === 'appointment').invoice_number, '9001002');
+  assert.equal(parsed.rules.find((rule) => rule.kind === 'appointment').invoice_number, undefined);
   const rules = core.matchOrderRestrictions(parsed, [
     { invoice_number: '9001001' },
     { invoice_number: '9001002' }
   ]);
   const appointment = rules.find((rule) => rule.kind === 'appointment');
-  assert.equal(appointment.target_index, 1);
-  assert.equal(appointment.association_status, 'matched_from_document');
-  assert.equal(appointment.association_basis, 'document_invoice_number');
+  assert.equal(appointment.target_index, null);
+  assert.equal(appointment.association_status, 'not_applicable');
+  assert.deepEqual(appointment.linked_invoice_numbers, []);
+  assert.equal(appointment.requires_admin_confirmation, false);
 });
 
-test('uma única NF no manifesto permite associação contextual, mas múltiplas NFs sem referência permanecem sem vínculo', () => {
+test('agendamento não se associa contextual ou automaticamente mesmo com NF única', () => {
   const parsed = core.parseOperationalNotes('ENTREGA DIA 15/02/27 AS 8HS');
   const single = core.matchOrderRestrictions(parsed, [{ invoice_number: '9001001' }]).find((rule) => rule.kind === 'appointment');
   const multiple = core.matchOrderRestrictions(parsed, [{ invoice_number: '9001001' }, { invoice_number: '9001002' }]).find((rule) => rule.kind === 'appointment');
-  assert.equal(single.association_status, 'matched_from_document');
-  assert.equal(single.association_basis, 'single_invoice_manifest');
-  assert.equal(single.target_index, 0);
-  assert.equal(multiple.association_status, 'unresolved');
+  assert.equal(single.association_status, 'not_applicable');
+  assert.equal(single.association_basis, null);
+  assert.equal(single.target_index, null);
+  assert.equal(multiple.association_status, 'not_applicable');
   assert.equal(multiple.target_index, null);
-  assert.match(multiple.association_reason, /não identifica qual NF/);
+  assert.deepEqual(multiple.linked_invoice_numbers, []);
+  assert.equal(multiple.requires_admin_confirmation, false);
 });
 
 test('prazo geral identificado é vinculado ao manifesto sem exigir associação a uma NF', () => {
@@ -188,7 +204,7 @@ test('validador backend aceita apenas evidência documental que recompute para o
   ];
   const appointment = core.matchOrderRestrictions(core.parseOperationalNotes(evidence), deliveries).find((rule) => rule.kind === 'appointment');
   const proof = { tipo: 'appointment', escopo: 'order', target_index: 0, associacao_status: appointment.association_status, association_source: appointment.association_source, association_basis: appointment.association_basis };
-  assert.equal(core.documentRestrictionEvidenceMatches(proof, evidence, deliveries), true);
+  assert.equal(core.documentRestrictionEvidenceMatches(proof, evidence, deliveries), false);
   assert.equal(core.documentRestrictionEvidenceMatches({ ...proof, target_index: 1 }, evidence, deliveries), false);
   assert.equal(core.documentRestrictionEvidenceMatches({ ...proof, association_basis: 'manual_admin_selection' }, evidence, deliveries), false);
   const ambiguous = [...deliveries, { invoice_number: '9001003', order_number: '9000001', order_number_source: 'document_explicit' }];
@@ -206,13 +222,14 @@ test('validador backend aceita prazo geral somente em escopo manifesto e sem NF 
   assert.equal(core.documentRestrictionEvidenceMatches({ ...proof, target_index: 0 }, evidence, deliveries), false);
 });
 
-test('ordem documental em outra NF torna a associação ambígua e exige decisão administrativa explícita', () => {
+test('ordem documental ambígua afeta prazo, mas não transforma appointment em gate administrativo', () => {
   const parsed = core.parseOperationalNotes(sampleObservation);
   const rules = core.matchOrderRestrictions(parsed, [
     { invoice_number: '9001001', order_number: '9000001', order_number_source: 'document_explicit' },
     { invoice_number: '9001002', order_number: '9000001', order_number_source: 'document_explicit' }
   ]);
-  assert.equal(rules.find((rule) => rule.kind === 'appointment').association_status, 'unresolved');
+  assert.equal(rules.find((rule) => rule.kind === 'appointment').association_status, 'not_applicable');
+  assert.equal(rules.find((rule) => rule.kind === 'appointment').requires_admin_confirmation, false);
   assert.equal(rules.find((rule) => rule.kind === 'deadline').association_status, 'unresolved');
 });
 
@@ -241,7 +258,7 @@ test('confirmação de pedido–NF só passa com evento de auditoria que corresp
   assert.equal(core.restrictionAssociationAudited({ ...restriction, confirmada_em: 'invalid' }, [event]), false);
 });
 
-test('escopo de agendamento/prazo é específico e a confirmação administrativa não exige pedido impresso na NF', () => {
+test('formato de restrição deixa appointment informativo e preserva validação de prazo', () => {
   const appointment = {
     tipo: 'appointment', escopo: 'order', associacao_status: 'confirmed',
     manifesto_entrega_id: 'invoice-row-1', referencia_pedido: '5208905', obrigatoria: true
@@ -252,10 +269,10 @@ test('escopo de agendamento/prazo é específico e a confirmação administrativ
   };
   assert.equal(core.restrictionAssociationShapeValid(appointment), true);
   assert.equal(core.restrictionAssociationShapeValid(deadline), true);
-  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, escopo: 'manifesto' }), false);
-  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, escopo: 'unresolved' }), false);
+  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, escopo: 'manifesto' }), true);
+  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, escopo: 'unresolved' }), true);
   assert.equal(core.restrictionAssociationShapeValid({ ...appointment, associacao_status: 'matched_from_document' }), true);
-  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, manifesto_entrega_id: null }), false);
+  assert.equal(core.restrictionAssociationShapeValid({ ...appointment, manifesto_entrega_id: null }), true);
   assert.equal(core.restrictionAssociationShapeValid({ ...appointment, referencia_pedido: '  ' }), true);
   assert.equal(core.restrictionAssociationShapeValid({ ...deadline, escopo: 'order' }), false);
   assert.equal(core.restrictionAssociationShapeValid({ tipo: 'deadline', escopo: 'manifesto', associacao_status: 'matched_from_document', obrigatoria: true }), true);
@@ -354,11 +371,12 @@ test('extrai campos por coluna, separa cidade/endereço e confere os totais impr
   assert.equal(header.totals_match, true);
   assert.equal(header.original_observations, '- FIORINO - PEDIDO 9000001 ENTREGA DIA 15/02/27 AS 8HS - ENTREGAR AS\nDEMAIS ATÉ AS 10:00 - KIT EPI OBRIGATÓRIO PARA MOTO E AJUDANTE SEMPRE, BOTAS/LUVAS/EPIS');
   const parsed = core.parseOperationalNotes(header.original_observations);
-  assert.equal(parsed.appointment_at_local, '2027-02-15T08:00');
+  assert.equal(parsed.appointment_at_local, undefined);
+  assert.equal(parsed.rules.find((rule) => rule.kind === 'appointment').at_local, undefined);
   assert.equal(parsed.deadline_time, '10:00');
   assert.deepEqual(parsed.rules.find((rule) => rule.kind === 'safety_equipment').roles, ['motorista', 'ajudante']);
   assert.equal(parsed.rules.some((rule) => rule.kind === 'vehicle_context_review'), false);
-  assert.equal(parsed.rules.find((rule) => rule.kind === 'appointment').association_status, 'unresolved');
+  assert.equal(parsed.rules.find((rule) => rule.kind === 'appointment').association_status, 'not_applicable');
 });
 
 test('manifesto 58528 captura as sete NFs, inclusive números curtos, e concilia os totais', () => {
@@ -424,12 +442,12 @@ test('converte horário local do negócio para UTC sem depender do fuso do compu
 test('gera uma sequência que atende o compromisso das 08h e conclui a outra parada até 10h', () => {
   const result = core.solveRoute(routeInput());
   assert.equal(result.feasible, true);
-  assert.deepEqual(result.sequence, ['stop-a', 'stop-b']);
-  assert.equal(result.arrivals[0].service_start_at, '2027-02-15T11:00:00.000Z');
-  assert.equal(result.arrivals[1].completion_at, '2027-02-15T11:40:00.000Z');
+  assert.deepEqual(result.sequence, ['stop-b', 'stop-a']);
+  assert.equal(result.arrivals[0].service_start_at, '2027-02-15T10:40:00.000Z');
+  assert.equal(result.arrivals[1].completion_at, '2027-02-15T11:20:00.000Z');
 });
 
-test('margem explícita por trecho atrasa previsões e pode inviabilizar agendamento sem alterar distância', () => {
+test('margem explícita por trecho atrasa previsões sem criar janela de appointment ou alterar distância', () => {
   const input = routeInput({ sequence: ['stop-a', 'stop-b'] });
   const withoutBuffer = core.evaluateSequence(input);
   const withBuffer = core.evaluateSequence({
@@ -437,8 +455,8 @@ test('margem explícita por trecho atrasa previsões e pode inviabilizar agendam
     duty: { ...input.duty, safety_buffer_minutes: 20 }
   });
   assert.equal(withoutBuffer.feasible, true);
-  assert.equal(withBuffer.feasible, false);
-  assert.ok(withBuffer.violations.some((item) => item.kind === 'appointment_missed'));
+  assert.equal(withBuffer.feasible, true);
+  assert.deepEqual(withBuffer.violations, []);
   assert.equal(withBuffer.arrivals[0].arrival_at, '2027-02-15T11:05:00.000Z');
   assert.equal(withBuffer.arrivals[1].completion_at, '2027-02-15T12:05:00.000Z');
   assert.equal(withBuffer.distance_meters, withoutBuffer.distance_meters);
@@ -532,10 +550,11 @@ test('bloqueia trecho individual maior que a direção contínua máxima mesmo s
   assert.ok(fixed.violations.some((item) => item.kind === 'rest_not_available' && /trecho.*excede sozinho/i.test(item.message)));
 });
 
-test('recusa janelas invertidas, mas ignora aresta ausente que não faz parte da rota escolhida', () => {
+test('ignora janela de appointment, mas mantém validação de arestas da rota escolhida', () => {
   const inverted = routeInput();
   inverted.stops[0].window_start = '2027-02-15T09:00';
-  assert.equal(core.solveRoute(inverted).blocked, true);
+  inverted.stops[0].window_end = '2027-02-15T08:00';
+  assert.equal(core.solveRoute(inverted).feasible, true);
   const missingEdge = routeInput({ departureAt: '2027-02-15T07:00' });
   missingEdge.matrix[0][1] = null;
   const result = core.solveRoute(missingEdge);
@@ -558,14 +577,14 @@ test('parseia diagnóstico Google por trecho sem incluir endereços e mantém ar
   assert.equal(JSON.stringify(parsed.diagnostics).includes('address'), false);
 });
 
-test('ordena provisionalmente primeiro pelos horários registrados, depois por prazo e ordem original, sem criar ETAs', () => {
+test('ordena provisionalmente por prazo e ordem original, sem usar appointment nem criar ETAs', () => {
   const sequence = core.provisionalSequence([
     { id: 'free', sequence: 1 },
     { id: 'late', sequence: 2, window_start: '2027-02-15T10:00' },
     { id: 'early', sequence: 3, window_start: '2027-02-15T08:00' },
     { id: 'deadline', sequence: 4, deadline_at: '2027-02-15T09:00' }
   ]);
-  assert.deepEqual(sequence, ['early', 'deadline', 'late', 'free']);
+  assert.deepEqual(sequence, ['deadline', 'free', 'late', 'early']);
   assert.equal(Object.hasOwn(sequence, 'arrivals'), false);
 });
 
@@ -577,14 +596,14 @@ test('reordenação exige exatamente as mesmas paradas e mantém concluídas na 
   assert.equal(omitted.ok, false);
 });
 
-test('avalia exatamente a sequência proposta sem reordenar silenciosamente as paradas', () => {
+test('avalia exatamente a sequência proposta sem aplicar janelas de appointment', () => {
   const input = routeInput();
   const safe = core.evaluateSequence({ ...input, sequence: ['stop-a', 'stop-b'] });
   assert.equal(safe.feasible, true);
   assert.deepEqual(safe.sequence, ['stop-a', 'stop-b']);
   const reordered = core.evaluateSequence({ ...input, sequence: ['stop-b', 'stop-a'] });
-  assert.equal(reordered.feasible, false);
-  assert.ok(reordered.violations.some((item) => item.kind === 'appointment_missed'));
+  assert.equal(reordered.feasible, true);
+  assert.deepEqual(reordered.violations, []);
 });
 
 test('avaliação fixa mantém as entregas e não presume que uma matriz ausente seja segura', () => {
@@ -616,12 +635,22 @@ test('GPS para reordenação exige ciência de estacionamento, velocidade conhec
   assert.equal(core.validateParkedLocation({ ...location, captured_at: new Date(now + 1000).toISOString() }, true, now).ok, false);
 });
 
-test('rota fixa bloqueia janela obrigatória impossível sem trocar silenciosamente a sequência', () => {
+test('rota fixa ignora appointment mas preserva a sequência explícita', () => {
   const input = routeInput({ sequence: ['stop-b', 'stop-a'] });
   const result = core.evaluateSequence(input);
-  assert.equal(result.feasible, false);
-  assert.ok(result.violations.some((item) => item.kind === 'appointment_missed'));
+  assert.equal(result.feasible, true);
+  assert.deepEqual(result.violations, []);
   assert.deepEqual(result.sequence, ['stop-b', 'stop-a']);
+});
+
+test('prazo limite continua bloqueando sequências que não conseguem cumprir o SLA', () => {
+  const input = routeInput({
+    stops: [{ id: 'deadline-stop', address: 'Rua A, Rio de Janeiro/RJ', service_minutes: 0, deadline_at: '2027-02-15T07:00' }],
+    matrix: makeMatrix([[null, 10], [10, null]])
+  });
+  const result = core.solveRoute(input);
+  assert.equal(result.feasible, false);
+  assert.match(result.blockers.join(' '), /Nenhuma sequência respeita simultaneamente.*prazos/);
 });
 
 test('monta uma viagem por paradas, conta NFs separadamente e remove entregas vinculadas do bloco avulso', () => {
@@ -706,15 +735,16 @@ test('agrupa automaticamente NFs com destinatário/endereço normalizados e temp
   assert.deepEqual(core.suggestCompatibleStopGroups(invoices, []).groups, [[0, 1]]);
 });
 
-test('não agrupa quando as janelas de agendamento conflitam, prazo obrigatório é impossível ou há instrução de entrega separada', () => {
+test('appointment conflitante não impede agrupamento; instruções explícitas para separar continuam respeitadas', () => {
   const invoices = [
     { recipient: 'Bruno Medeiros', address: 'Rua A, 100', city: 'Guarulhos', state: 'SP', service_minutes: 15 },
     { recipient: 'Bruno Medeiros', address: 'Rua A, 100', city: 'Guarulhos', state: 'SP', service_minutes: 15 }
   ];
   const rule = (kind, target_index, time, scope = 'order') => ({ kind, target_index, scope, required: true, association_status: 'confirmed', date: '2027-02-15', time });
   const conflictingAppointments = [rule('appointment', 0, '08:00'), rule('appointment', 1, '09:00')];
-  assert.deepEqual(core.suggestCompatibleStopGroups(invoices, conflictingAppointments).groups, []);
+  assert.deepEqual(core.suggestCompatibleStopGroups(invoices, conflictingAppointments).groups, [[0, 1]]);
   const incompatibleDeadline = [rule('appointment', 0, '08:00'), rule('deadline', 0, '07:00', 'all_except_order')];
-  assert.deepEqual(core.suggestCompatibleStopGroups(invoices, incompatibleDeadline).groups, []);
+  assert.deepEqual(core.suggestCompatibleStopGroups(invoices, incompatibleDeadline).groups, [[0, 1]]);
   assert.deepEqual(core.suggestCompatibleStopGroups(invoices, [{ ...rule('appointment', 0, '08:00'), original_text: 'RECEBIMENTO EM HORÁRIOS SEPARADOS' }]).groups, []);
+  assert.deepEqual(core.suggestCompatibleStopGroups(invoices, [{ ...rule('appointment', 0, '08:00'), original_text: 'NÃO AGRUPAR' }]).groups, []);
 });
