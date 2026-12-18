@@ -295,7 +295,7 @@ body.nav-screen{overflow:hidden!important}
  </div>
 </div>
 
-<script src="global-driver-proof-drafts.js?v=pilot-20261218-2"></script>
+<script src="global-driver-proof-drafts.js?v=production-20261218"></script>
 <script src="global-driver-proof-outbox.js?v=pilot-20261218-2"></script>
 <script src="global-driver-gps-policy.js?v=pilot-20261218-3"></script>
 <script src="global-driver-arrival.js?v=pilot-20261218-4"></script>
@@ -552,13 +552,13 @@ async function iniciarBaixa(id,arrivalNote=null){
  if(window.GlobalProofDrafts){
   const notice=document.getElementById('driverDraftStatus'), userId=perfil.user_id;
   notice.classList.add('hidden');notice.textContent='';
-  const form=document.getElementById('nova'),pilotLink=new URLSearchParams(location.search).get('piloto')==='global-driver-2';
-  if(pilotLink)form.inert=true;
+  const form=document.getElementById('nova'),protect=!!(window.indexedDB&&window.crypto?.subtle);
+  if(protect)form.inert=true;
   try{await window.GlobalProofDrafts.open({profile:perfil,deliveryId:id,
    current:()=>perfil?.user_id===userId&&String(entregaEmBaixa?.id)===String(id)&&podeAbrirBaixa(entregaEmBaixa)&&!document.getElementById('nova').classList.contains('hidden'),
    status:message=>{notice.textContent=message;notice.classList.remove('hidden');},
    capture:()=>({name:recNome.value,sector:recFunc.value,notes:obs.value,localPhoto:foto.files[0]||null,proofPhoto:fotoComprovante.files[0]||null,coords:coords?{...coords}:null,arrivalNote:chegadaEmBaixa,day:data.value,time:hora.value,stage:driverStage}),
-   restore:draft=>restorePilotProofDraft(draft)});}finally{if(pilotLink)form.inert=false;}
+   restore:draft=>restorePilotProofDraft(draft)});}finally{if(protect)form.inert=false;}
  }
  if(window.GlobalProofOutbox?.has(id))lockPilotProof(id);
  return true;
@@ -605,7 +605,7 @@ async function salvarEntrega(){
   if(!recNome.value.trim())throw Error('Informe o nome do recebedor.');
   if(!foto.files[0]){driverStep(1);throw Error('Tire uma foto do local da entrega.');}if(!fotoComprovante.files[0]){driverStep(2);throw Error('Anexe uma foto do comprovante da entrega.');}
   if(!aceite.checked)throw Error('Confirme o recebimento da mercadoria.');
-  if(window.GlobalProofOutbox&&new URLSearchParams(location.search).get('piloto')==='global-driver-2'){
+  if(window.GlobalProofOutbox){
    salvarBtn.disabled=true;
    const delivery=entregaEmBaixa,userId=perfil.user_id;
    const proofInput={name:recNome.value,sector:recFunc.value,notes:obs.value,arrivalNote:chegadaEmBaixa,coords:coords?{...coords}:null,localPhoto:foto.files[0],proofPhoto:fotoComprovante.files[0],confirmed:aceite.checked};
@@ -755,7 +755,7 @@ let monTimer=null,monMap=null,monLayer=null,monId=null,monRows=[],monUltimo=0,mo
 function coordenadaValida(valor,min,max){if((typeof valor!=='number'&&typeof valor!=='string')||(typeof valor==='string'&&!valor.trim()))return null;const n=Number(valor);return Number.isFinite(n)&&n>=min&&n<=max?n:null}
 function pontoCoordenadoValido(latitude,longitude){const lat=coordenadaValida(latitude,-90,90),lng=coordenadaValida(longitude,-180,180);return lat===null||lng===null||(lat===0&&lng===0)?null:[lat,lng]}
 async function transmitirMonitor(p){const ponto=pontoCoordenadoValido(p?.coords?.latitude,p?.coords?.longitude);if(gpsPilotoAutorizado())return transmitirMonitorPiloto(p);if(!ponto||!navAtiva||!rotaAtual||perfil?.perfil!=='motorista'||Date.now()-monUltimo<30000||monBusy||Date.now()-p.timestamp>30000)return;monUltimo=Date.now();monBusy=true;try{const {error}=await sb.from('global_rota_monitoramento').upsert({entrega_id:rotaAtual.id,motorista_id:perfil.user_id,latitude:ponto[0],longitude:ponto[1],destino_lat:navDestino?.[0]??null,destino_lng:navDestino?.[1]??null,restante_km:monMetrics?.km??null,chegada:monMetrics?.eta??null,atualizado_em:new Date().toISOString()});if(error)console.warn('Monitoramento:',error.message)}finally{monBusy=false}}
-// Pilot only: the legacy monitor and the existing database authorization remain unchanged.
+// Adaptive GPS: the legacy fallback monitor and existing database authorization remain unchanged.
 let gpsPilotoUsuario=null,gpsPilotoCtx=null;
 async function configurarGpsPiloto(profile){
  gpsPilotoUsuario=null;encerrarGpsPiloto();
@@ -1000,7 +1000,7 @@ async function abrirComprovante(id){
 }
 function fecharComprovante(){proofRequestId++;document.getElementById('proofModal').classList.add('hidden');document.body.classList.remove('proof-open')}
 function esc(v=''){return String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
-// The opt-in outbox never changes the permissions, route, or regular online proof flow.
+// The outbox never changes the permissions, route, or regular online proof flow.
 let pilotOutboxStart=null,pilotOutboxRows=[],pilotLockedId=null;
 function stopPilotOutbox(){window.GlobalProofOutbox?.stop();pilotOutboxStart=null;pilotOutboxRows=[];unlockPilotProof();for(const id of ['driverOutboxHomeNotice','driverOutboxProofNotice'])document.getElementById(id)?.classList.add('hidden');}
 function unlockPilotProof(){
@@ -1059,7 +1059,7 @@ async function pilotProofConfirmed(job){
  }else if(!navAtiva&&!document.getElementById('entregas').classList.contains('hidden'))await carregarEntregas();
 }
 function iniciarPilotoEnvio(){
- if(!window.GlobalProofOutbox||!window.GlobalProofDrafts||perfil?.perfil!=='motorista'||new URLSearchParams(location.search).get('piloto')!=='global-driver-2')return Promise.resolve(false);
+ if(!window.GlobalProofOutbox||!window.GlobalProofDrafts||!window.crypto?.randomUUID||perfil?.perfil!=='motorista'||perfil.ativo!==true||!perfil.user_id)return Promise.resolve(false);
  if(pilotOutboxStart)return pilotOutboxStart;
  const who=perfil,userId=who.user_id;
  const authorized=()=>perfil?.user_id===userId&&perfil.ativo===true&&perfil.perfil==='motorista'&&['entregas.view','entregas.complete','entregas.upload_proof'].every(code=>permissionCodes.has(code));
