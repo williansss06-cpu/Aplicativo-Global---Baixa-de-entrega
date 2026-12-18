@@ -299,6 +299,7 @@ body.nav-screen{overflow:hidden!important}
 <script src="global-driver-proof-outbox.js?v=pilot-20261218-2"></script>
 <script src="global-driver-gps-policy.js?v=pilot-20261218-3"></script>
 <script src="global-driver-arrival.js?v=pilot-20261218-4"></script>
+<script src="global-driver-photo-optimizer.js?v=pilot-20261218-photos"></script>
 <script>
 const SB_URL='https://gdlgceoliupjinkgunxe.supabase.co', SB_KEY='sb_publishable_CG8-Cflr7Wk0QyMJJyKwdw_GmYQ3FFn';
 const sb=supabase.createClient(SB_URL,SB_KEY);
@@ -611,8 +612,17 @@ async function salvarEntrega(){
    await iniciarPilotoEnvio();
    if(perfil?.user_id!==userId||String(entregaEmBaixa?.id)!==String(delivery.id)||!podeAbrirBaixa(delivery))throw Error('Entrega alterada. Abra novamente a baixa.');
    if(window.GlobalProofOutbox.enabled()){
+    let queuedInput=proofInput;
+    if(window.GlobalDriverPhotoOptimizer&&!window.GlobalProofOutbox.has(delivery.id)){
+     // Keep the original files in the form/draft. Optimize only the immutable upload snapshot.
+     window.GlobalProofDrafts?.flush();
+     saveStatus.textContent='Preparando fotos para envio...';
+     try{queuedInput=await window.GlobalDriverPhotoOptimizer.optimizePhotos(proofInput);}catch(e){console.warn('Otimização de fotos indisponível:',e.message)}
+     if(perfil?.user_id!==userId||entregaEmBaixa!==delivery||!podeAbrirBaixa(delivery)||document.getElementById('nova').classList.contains('hidden')||!window.GlobalProofOutbox.enabled())throw Error('Entrega alterada. Abra novamente a baixa.');
+     if(foto.files[0]!==proofInput.localPhoto||fotoComprovante.files[0]!==proofInput.proofPhoto||recNome.value!==proofInput.name||recFunc.value!==proofInput.sector||obs.value!==proofInput.notes||aceite.checked!==proofInput.confirmed)throw Error('Dados alterados durante o preparo. Confira e finalize novamente.');
+    }
     saveStatus.textContent='Guardando comprovante no celular...';
-    const queued=await window.GlobalProofOutbox.enqueue(delivery,proofInput);
+    const queued=await window.GlobalProofOutbox.enqueue(delivery,queuedInput);
     if(!queued)throw Error('Fila local indisponível. Seus dados continuam no formulário.');
     if(String(entregaEmBaixa?.id)===String(delivery.id))lockPilotProof(delivery.id);
     return;
