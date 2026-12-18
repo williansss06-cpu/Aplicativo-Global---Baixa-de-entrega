@@ -82,7 +82,9 @@ test('GPS nativo mantém o token opaco e exige grant de rastreamento no servidor
 });
 
 test('endpoints complementares exigem grants individuais', () => {
-  assert.match(geocode, /global_driver_has_permission.*?nova\.geocode/s);
+  assert.match(geocode, /const permission=profile\.perfil==="motorista"\?"rotaIntegrada\.navigate":"nova\.geocode"/);
+  assert.match(geocode, /global_driver_has_permission",\{p_permission_code:permission\}/);
+  assert.match(geocode, /profile\.perfil==="motorista"&&entrega\.motorista_id!==user\.id/);
   assert.match(clearDelivery, /global_driver_user_has_permission.*?entregas\.delete/s);
   assert.match(googleStatus, /global_driver_user_has_permission.*?config\.test_integrations/s);
   assert.match(adminEdge, /global_driver_permission_catalog/);
@@ -136,16 +138,16 @@ test('escrita de perfis não é direta e os campos permitidos na baixa mantêm a
   assert.match(migration, /global_driver_user_has_permission\(p_actor, 'motoristas\.manage_permissions'\)/);
 });
 
-test('Dashboard informa o escopo permitido e não amplia a leitura de entregas', () => {
+test('Dashboard tem consulta limitada própria sem alterar escopo da tela Entregas', () => {
   assert.match(index, /id="dashboardScopeNotice"/);
   assert.match(index, /if\(id==='dashboard'\)carregarDashboard\(\)/);
   const dashboard = index.slice(index.indexOf('async function carregarDashboard(){'), index.indexOf('async function carregarEntregas(){'));
-  assert.match(dashboard, /permissionCodes\.has\('entregas\.view'\)/);
-  assert.match(dashboard, /if\(!hasDeliveryAccess\)[\s\S]*Nenhum registro foi consultado[\s\S]*return/);
-  assert.doesNotMatch(dashboard, /sb\.from\('global_entregas'\)/);
+  assert.match(dashboard, /temAcessoTela\('dashboard'\)/);
+  assert.match(dashboard, /sb\.functions\.invoke\('global-dashboard'/);
+  assert.doesNotMatch(dashboard, /sb\.from\('global_entregas'\)|permissionCodes\.has\('entregas\.view'\)/);
   const loader = index.slice(index.indexOf('async function carregarEntregas(){'), index.indexOf('function proofButton'));
-  assert.match(loader, /if\(perfil\?\.perfil!=='admin'\)q=q\.eq\('motorista_id',perfil\.user_id\)/);
-  assert.match(loader, /Entregas de outros motoristas permanecem ocultas/);
+  assert.match(loader, /if\(!permissionCodes\.has\('entregas\.view'\)\)return/);
+  assert.match(loader, /if\(perfil\?\.perfil==='motorista'\)q=q\.eq\('motorista_id',perfil\.user_id\)/);
 });
 
 test('token push mantém segredo fora de leitura direta e recebe grant somente via fluxo nativo autorizado', () => {
