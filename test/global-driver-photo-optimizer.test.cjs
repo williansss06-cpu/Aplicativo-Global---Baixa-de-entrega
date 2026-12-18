@@ -77,7 +77,7 @@ test('output paths and SHA-256 match optimized JPEG bytes in the existing immuta
  assert.ok(job.payload.foto_comprovante_path.endsWith(hash+'.jpg'));assert.equal(job.proofPhoto,result.proofPhoto);assert.equal(job.localPhoto,result.localPhoto);
 });
 const html=fs.readFileSync(require.resolve('../index.html'),'utf8');
-function harness({enabled=true,pilot=true,changed=false,optimizerFails=false,switchDelivery=false}={}){
+function harness({enabled=true,pilot=false,changed=false,optimizerFails=false,switchDelivery=false}={}){
  const local=jpeg(),proof=jpeg(),queued=[],used=[],events=[],optimized={localPhoto:jpeg(1920,1440,300*KiB),proofPhoto:jpeg(3600,2700,800*KiB)};
  const delivery={id:'nf1',motorista_id:'joel',status:'pendente'};
  const ctx=vm.createContext({perfil:{user_id:'joel',perfil:'motorista'},entregaEmBaixa:delivery,chegadaEmBaixa:null,coords:null,recNome:{value:'Nome'},recFunc:{value:'Recepção'},obs:{value:''},foto:{files:[local]},fotoComprovante:{files:[proof]},aceite:{checked:true},salvarBtn:{disabled:false},saveStatus:{textContent:''},exigirPermissao(){},podeAbrirBaixa:()=>true,driverStep(){},navigator:{onLine:false},location:{search:pilot?'?piloto=global-driver-2':''},URLSearchParams,console,document:{getElementById:()=>({classList:{contains:()=>false}})},iniciarPilotoEnvio:async()=>enabled,lockPilotProof:id=>events.push(id),window:{GlobalProofDrafts:{flush:()=>events.push('draft')},GlobalProofOutbox:{enabled:()=>enabled,has:()=>false,enqueue:async(d,input)=>{queued.push({d,input});return true}},GlobalDriverPhotoOptimizer:{optimizePhotos:async input=>{used.push(input);if(changed)ctx.foto.files=[jpeg()];if(switchDelivery)ctx.entregaEmBaixa={...delivery,id:'nf2'};if(optimizerFails)throw Error('test');return {...input,...optimized}}}}});
@@ -85,7 +85,7 @@ function harness({enabled=true,pilot=true,changed=false,optimizerFails=false,swi
  vm.runInContext(fn,ctx);
  return {ctx,queued,used,events,optimized,local,proof};
 }
-test('pilot sends compressed snapshot while original form files remain untouched; fallback keeps originals',async()=>{
+test('production sends compressed snapshot on the regular URL while original form files remain untouched; fallback keeps originals',async()=>{
  for(const optimizerFails of [false,true]){
   const h=harness({optimizerFails});await h.ctx.salvarEntrega();
   assert.equal(h.used.length,1);assert.equal(h.queued.length,1);assert.equal(h.ctx.foto.files[0],h.local);assert.equal(h.ctx.fotoComprovante.files[0],h.proof);
@@ -93,10 +93,10 @@ test('pilot sends compressed snapshot while original form files remain untouched
   assert.deepEqual(h.events,['draft','nf1']);
  }
 });
-test('nonpilot/disabled queue never optimizes, and changed delivery or photos are not enqueued',async()=>{
- for(const flags of [{enabled:false},{pilot:false},{changed:true},{switchDelivery:true}]){
+test('disabled queue never optimizes, and changed delivery or photos are not enqueued',async()=>{
+ for(const flags of [{enabled:false},{changed:true},{switchDelivery:true}]){
   const h=harness(flags);await h.ctx.salvarEntrega();assert.equal(h.queued.length,0);
-  if(flags.enabled===false||flags.pilot===false)assert.equal(h.used.length,0);
+  if(flags.enabled===false)assert.equal(h.used.length,0);
   if(flags.changed||flags.switchDelivery)assert.match(h.ctx.saveStatus.textContent,/alterad/);
  }
 });
