@@ -9,7 +9,87 @@ const cors = {
 };
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: cors});
 const recentFields = "id,numero_nf,destinatario,motorista_nome,created_at,entregue_em,status,confirmado";
+const delegatedClearEnabled = false; // Enable only after the owner approves delegated deletion.
 const adminProofFields = ",recebedor_nome,cidade,uf,foto_path,foto_comprovante_path,assinatura_path";
+
+const validId = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
+function safePath(path: unknown, delivery: any): path is string {
+  const prefix = `${delivery.motorista_id}/${delivery.id}/`;
+  if (typeof path !== "string" || !path.startsWith(prefix)) return false;
+  const filename = path.slice(prefix.length);
+  return !!filename && filename !== "." && filename !== ".." && /^[a-zA-Z0-9._-]+$/.test(filename);
+}
+function filename(label: string, delivery: any, path: string) {
+  const ext = path.split(".").pop() || "";
+  const safeExt = /^(jpe?g|png|webp|heic)$/i.test(ext) ? ext : "jpg";
+  return `${label}_NF_${String(delivery.numero_nf || delivery.id).replace(/[^a-zA-Z0-9._-]/g,"_")}.${safeExt}`;
+}
+
+async function authorizedAction(db: any, userId: string, profile: any, body: any) {
+  const {action, screen, entrega_id: id} = body;
+  if (!["evidence","download","clear"].includes(action) || !["dashboard","entregas"].includes(screen) || !validId(id))
+    return reply({error: "Solicitação inválida"},400);
+  if (profile.perfil !== "rastreamento") return reply({error:"Ação não autorizada"},403);
+  if (action === "clear" && (!delegatedClearEnabled || body.confirmacao !== "LIMPAR"))
+    return reply({error: "Limpeza não autorizada ou sem confirmação"},403);
+  const permission = screen === "dashboard" ? "dashboard.view" : "entregas.view";
+  const {data: allowed,error: grantError} = await db.rpc("global_driver_user_has_permission",{p_user_id:userId,p_permission_code:permission});
+  if (grantError || allowed !== true) return reply({error: "Acesso não autorizado"},403);
+  if (screen === "dashboard") {
+    const recent = await db.from("global_entregas").select("id").order("created_at",{ascending:false}).order("id",{ascending:false}).limit(8);
+    if (recent.error) return reply({error:"Consulta indisponível"},503);
+    if (!recent.data?.some((row: any) => row.id === id)) return reply({error:"Entrega fora do Dashboard"},403);
+  }
+  const {data: delivery,error: findError} = await db.from("global_entregas")
+    .select(recentFields + adminProofFields + ",motorista_id").eq("id",id).maybeSingle();
+  if (findError || !delivery) return reply({error: "Entrega não encontrada"},404);
+  if (delivery.status !== "entregue" && delivery.confirmado !== true) return reply({error:"Entrega ainda sem baixa"},409);
+
+  if (action === "clear") {
+    // Compare-and-set guards against clearing a different completion after a concurrent change.
+    let q = db.from("global_entregas").update({
+      recebedor_nome:null,recebedor_documento:null,recebedor_funcao:null,observacoes:null,
+      latitude:null,longitude:null,precisao_gps:null,foto_path:null,foto_comprovante_path:null,
+      assinatura_path:null,confirmado:false,entregue_em:null,status:"pendente"
+    }).eq("id",id);
+    for (const field of ["status","confirmado","entregue_em","motorista_id","foto_path","foto_comprovante_path","assinatura_path"])
+      q = delivery[field] === null ? q.is(field,null) : q.eq(field,delivery[field]);
+    const {data:updated,error:updateError} = await q.select("id").maybeSingle();
+    if (updateError) return reply({error:"Não foi possível limpar a baixa"},500);
+    if (!updated) return reply({error:"Entrega alterada; recarregue a tela antes de tentar novamente"},409);
+    const paths = [delivery.foto_path,delivery.foto_comprovante_path,delivery.assinatura_path].filter(Boolean);
+    const files = [...new Set(paths.filter(path => safePath(path,delivery)))];
+    let aviso = files.length !== new Set(paths).size ? "Baixa limpa; arquivo fora da pasta da entrega exige revisão do Storage." : null;
+    if (files.length) {
+      const {error} = await db.storage.from("global-entregas").remove(files);
+      if (error) aviso = "Baixa limpa; falha na exclusão dos arquivos. Solicite revisão do Storage.";
+    }
+    console.info(JSON.stringify({event:"delivery_clear",actor:userId,delivery:id,screen,at:new Date().toISOString(),storage_pending:!!aviso}));
+    return reply({ok:true,aviso});
+  }
+
+  // Only database-linked files inside this delivery's private folder can be signed.
+  // Never accept a path, role, user identifier or filename from the HTTP request.
+  const storage = db.storage.from("global-entregas");
+  const sign = async (path: unknown,label: string,downloadOnly=false) => {
+    if (!safePath(path,delivery)) return null;
+    const name = filename(label,delivery,path);
+    const download = await storage.createSignedUrl(path,300,{download:name});
+    if (downloadOnly) return {download_url:download.error?null:download.data?.signedUrl||null,filename:name};
+    const view = await storage.createSignedUrl(path,300);
+    return {view_url:view.error?null:view.data?.signedUrl||null,download_url:download.error?null:download.data?.signedUrl||null,filename:name};
+  };
+  if (action === "download") {
+    const result = await sign(delivery.foto_comprovante_path,"comprovante",true);
+    if (!result?.download_url) return reply({error:"Comprovante não disponível"},404);
+    return reply(result);
+  }
+  const [foto,comprovante,assinatura] = await Promise.all([
+    sign(delivery.foto_path,"foto_local"),sign(delivery.foto_comprovante_path,"comprovante"),sign(delivery.assinatura_path,"assinatura_historica")
+  ]);
+  const {foto_path,foto_comprovante_path,assinatura_path,motorista_id,...info} = delivery;
+  return reply({info, evidencias:{foto,comprovante,assinatura}});
+}
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, {status: 204, headers: cors});
@@ -29,6 +109,9 @@ Deno.serve(async (req: Request) => {
       .select("perfil,ativo").eq("user_id", auth.user.id).single();
     if (profileError || profile?.ativo !== true || !["admin","rastreamento"].includes(profile.perfil))
       return reply({error: "Acesso negado"}, 403);
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) return reply({error:"Solicitação inválida"},400);
+    if (body.action && body.action !== "summary") return await authorizedAction(db,auth.user.id,profile,body);
     const {data: allowed, error: permissionError} = await db.rpc("global_driver_user_has_permission", {
       p_user_id: auth.user.id, p_permission_code: "dashboard.view"
     });
@@ -45,7 +128,7 @@ Deno.serve(async (req: Request) => {
       db.from("global_entrega_usuarios").select("user_id", {count:"exact", head:true}).eq("perfil","motorista").eq("ativo",true),
       countDeliveries().gte("entregue_em", start.toISOString()).lt("entregue_em", end.toISOString()),
       countDeliveries().not("latitude","is",null),
-      db.from("global_entregas").select(recentFields + (profile.perfil === "admin" ? adminProofFields : ""))
+      db.from("global_entregas").select(recentFields + (profile.perfil === "admin" ? adminProofFields : ",foto_comprovante_path,motorista_id"))
         .order("created_at",{ascending:false}).order("id",{ascending:false}).limit(8),
     ]);
     const counts = [total,activeDrivers,today,gps];
@@ -53,7 +136,12 @@ Deno.serve(async (req: Request) => {
       return reply({error: "Não foi possível consultar o Dashboard"}, 503);
     return reply({
       entregas: total.count, motoristas: activeDrivers.count,
-      comprovantes_hoje: today.count, com_gps: gps.count, recentes: recent.data
+      comprovantes_hoje: today.count, com_gps: gps.count,
+      recentes: profile.perfil === "admin" ? recent.data : recent.data.map((row: any) => {
+        const {foto_comprovante_path,motorista_id,...info} = row;
+        return {...info,has_comprovante:safePath(foto_comprovante_path,row)};
+      }),
+      pode_limpar: profile.perfil === "rastreamento" && delegatedClearEnabled
     });
   } catch {
     return reply({error: "Não foi possível consultar o Dashboard"}, 503);
