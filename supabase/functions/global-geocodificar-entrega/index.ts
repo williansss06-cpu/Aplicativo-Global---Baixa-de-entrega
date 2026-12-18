@@ -14,7 +14,9 @@ Deno.serve(async(req)=>{
   if(authError||!user)return reply({error:"Sessão inválida"},401);
   const {data:profile,error:profileError}=await sb.from("global_entrega_usuarios").select("user_id,perfil,ativo").eq("user_id",user.id).single();
   if(profileError||!profile?.ativo||!["motorista","rastreamento","admin"].includes(profile.perfil))return reply({error:"Acesso negado"},403);
-  const {data:allowed,error:grantError}=await sb.rpc("global_driver_has_permission",{p_permission_code:"nova.geocode"});
+  // Motoristas geocodificam somente a entrega atribuída, com a permissão operacional de navegação.
+  const permission=profile.perfil==="motorista"?"rotaIntegrada.navigate":"nova.geocode";
+  const {data:allowed,error:grantError}=await sb.rpc("global_driver_has_permission",{p_permission_code:permission});
   if(grantError||allowed!==true)return reply({error:"Permissão de geocodificação não concedida"},403);
   const body=await req.json().catch(()=>({}));
   if(typeof body.entrega_id!=="string"||!/^[0-9a-f-]{36}$/i.test(body.entrega_id))return reply({error:"Identificador inválido"},400);
