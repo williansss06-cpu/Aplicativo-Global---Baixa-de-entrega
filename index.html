@@ -295,7 +295,7 @@ const SB_URL='https://gdlgceoliupjinkgunxe.supabase.co', SB_KEY='sb_publishable_
 const sb=supabase.createClient(SB_URL,SB_KEY);
 
 const fotoComprovante=document.getElementById("fotoComprovante");
-let perfil=null, coords=null, entregasCache=[], entregaEmBaixa=null, motoristasCache=[], permissionCodes=new Set(), permissionCatalog=[], permissionCatalogAdmin=[], userAccessRows=new Map(), accessModalTarget=null, accessReturnFocus=null, accountStatusTimer=null, accountStatusCheck=false;
+let perfil=null, coords=null, entregasCache=[], entregaEmBaixa=null, chegadaEmBaixa=null, motoristasCache=[], permissionCodes=new Set(), permissionCatalog=[], permissionCatalogAdmin=[], userAccessRows=new Map(), accessModalTarget=null, accessReturnFocus=null, accountStatusTimer=null, accountStatusCheck=false;
 let accountStatusListenerInstalled=false;
 const DRIVER_OPERATIONAL_DEFAULTS=['entregas.view','entregas.complete','entregas.upload_proof','entregas.view_proof','rotaIntegrada.view','rotaIntegrada.start','rotaIntegrada.pause','rotaIntegrada.complete','rotaIntegrada.reorder','rotaIntegrada.navigate','rotaIntegrada.delivery_attempt','rotaIntegrada.send_message','rotaIntegrada.read_messages','rotaIntegrada.track','rotaIntegrada.receive_notifications'];
 const MATRIX_SCREEN_PERMISSION_CODES=new Set(['dashboard.view','motoristas.view','nova.view','nova.create','nova.geocode','nova.import_pdf','entregas.view','entregas.complete','entregas.upload_proof','entregas.view_proof','manifestos.view','manifestos.create','manifestos.edit','manifestos.import_pdf','manifestos.release','gdMonitor.view','gdMonitor.view_gps','gdMonitor.view_history','gdMonitor.send_message','gdMonitor.read_messages','monitoramento.view','monitoramento.view_gps','monitoramento.view_history','config.view']);
@@ -351,7 +351,7 @@ async function iniciar(user){
  startAccountStatusGuard();
 }
 async function sair(){stopAccountStatusGuard();try{pararGPS()}catch{}let {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'});location.reload()}
-function show(id,btn){if(!temAcessoTela(id))return false;const page=document.getElementById(id);if(!page)return false;clearInterval(monTimer);if(id==='monitoramento'){setTimeout(atualizarMonitor,100);monTimer=setInterval(atualizarMonitor,30000)}document.querySelectorAll('.page').forEach(x=>x.classList.add('hidden'));page.classList.remove('hidden');document.querySelectorAll('.navbtn').forEach(x=>x.classList.remove('active'));if(btn)btn.classList.add('active');if(id!=='rotaIntegrada'&&rotaAtual){pararGPS();rotaAtual=null}if(id==='dashboard')carregarDashboard();if(id==='entregas')carregarEntregas();if(id==='motoristas')carregarUsuarios();if(id==='nova'&&(perfil?.perfil==='admin'||!entregaEmBaixa))prepararNovaEntrega();return true;}
+function show(id,btn){if(id==='baixa'){if(!podeAbrirBaixa(entregaEmBaixa))return false;}else if(!temAcessoTela(id))return false;const page=document.getElementById(id==='baixa'?'nova':id);if(!page)return false;clearInterval(monTimer);if(id==='monitoramento'){setTimeout(atualizarMonitor,100);monTimer=setInterval(atualizarMonitor,30000)}document.querySelectorAll('.page').forEach(x=>x.classList.add('hidden'));page.classList.remove('hidden');document.querySelectorAll('.navbtn').forEach(x=>x.classList.remove('active'));if(btn)btn.classList.add('active');if(id!=='rotaIntegrada'&&rotaAtual){pararGPS();rotaAtual=null}if(id==='dashboard')carregarDashboard();if(id==='entregas')carregarEntregas();if(id==='motoristas')carregarUsuarios();if(id==='nova'&&(perfil?.perfil==='admin'||!entregaEmBaixa))prepararNovaEntrega();return true;}
  async function carregarTudo(){await Promise.all([carregarEntregas(),carregarUsuarios()]);}
 function canCreateMotoristAccount(){return !!perfil&&perfil.ativo===true&&permissionCodes.has('motoristas.view')&&permissionCodes.has('motoristas.create')&&(perfil.perfil==='rastreamento'||(perfil.perfil==='admin'&&permissionCodes.has('motoristas.manage_permissions')))}
 function refreshUserCreationPanel(){const panel=document.getElementById('userCreationPanel'),delegated=perfil?.perfil==='rastreamento'&&canCreateMotoristAccount(),admin=perfil?.perfil==='admin'&&canCreateMotoristAccount();if(!panel)return;panel.classList.toggle('hidden',!(delegated||admin));const profileField=document.getElementById('mProfileField'),title=document.getElementById('userCreationTitle'),submit=panel.querySelector('button[onclick="criarUsuario()"]');profileField?.classList.toggle('hidden',delegated);mPerfil.disabled=delegated;if(delegated)mPerfil.value='motorista';if(title)title.textContent=delegated?'Cadastrar novo motorista':'Novo usuário';if(submit)submit.textContent=delegated?'Cadastrar motorista':'Cadastrar usuário';mPermissionFieldset.classList.toggle('hidden',delegated||mPerfil.value==='motorista');if(delegated)mRolePermissionNote.textContent='Cadastro restrito: esta conta pode criar somente Motoristas. As permissões operacionais padrão e o escopo individual do motorista são aplicados automaticamente.';else if(admin)atualizarCamposPerfil()}
@@ -400,7 +400,15 @@ function prepararPreviaFoto(input,preview){
 }
 prepararPreviaFoto(document.getElementById('foto'),document.getElementById('fotoPreview'));
 prepararPreviaFoto(fotoComprovante,document.getElementById('fotoComprovantePreview'));
-function gps(){gpsStatus.textContent='Capturando...';navigator.geolocation.getCurrentPosition(p=>{coords={lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy};gpsStatus.textContent='Localização capturada automaticamente.'},e=>gpsStatus.textContent=e.code===1?'Localização não autorizada. Permita o GPS nas configurações do navegador e tente novamente.':'Não foi possível capturar a localização. Tente novamente.',{enableHighAccuracy:true,timeout:12000})}
+let proofGpsRequest=0;
+function gps(){
+ const request=++proofGpsRequest, delivery=entregaEmBaixa, userId=perfil?.user_id;
+ const current=()=>request===proofGpsRequest&&entregaEmBaixa===delivery&&perfil?.user_id===userId;
+ const unavailable=()=>{if(current())gpsStatus.textContent='GPS indisponível. Continue com as fotos e demais evidências.';};
+ gpsStatus.textContent='Capturando...';
+ if(!navigator.geolocation){unavailable();return;}
+ try{navigator.geolocation.getCurrentPosition(p=>{if(!current())return;const point=pontoCoordenadoValido(p.coords.latitude,p.coords.longitude);if(!point){unavailable();return;}coords={lat:point[0],lng:point[1],acc:p.coords.accuracy};gpsStatus.textContent='Localização capturada automaticamente.'},unavailable,{enableHighAccuracy:true,timeout:12000,maximumAge:0});}catch(_){unavailable();}
+}
 let now=new Date();data.value=now.toISOString().slice(0,10);hora.value=now.toTimeString().slice(0,5);
 
 pdf.onchange=async()=>{
@@ -505,12 +513,19 @@ function prepararNovaEntrega(){
  document.getElementById('aceite').closest('label').classList.toggle('hidden',admin);
  if(admin){entregaEmBaixa=null;carregarUsuarios();}else if(!entregaEmBaixa){show('entregas');}
 }
-async function iniciarBaixa(id){
- if(perfil?.perfil!=='motorista')return;
- if(!permissionCodes.has('entregas.complete')||!permissionCodes.has('entregas.upload_proof')){alert('Seu usuário não está autorizado a concluir entregas e enviar evidências.');return}
- const x=entregasCache.find(e=>e.id===id&&e.motorista_id===perfil.user_id&&e.status!=='entregue');
- if(!x){alert('Entrega indisponível para este motorista.');return}
- entregaEmBaixa=x;show('nova');
+function podeAbrirBaixa(entrega){
+ return Boolean(perfil?.perfil==='motorista'&&perfil.ativo===true&&entrega&&permissionCodes.has('entregas.view')&&permissionCodes.has('entregas.complete')&&permissionCodes.has('entregas.upload_proof')&&entregasCache.some(e=>String(e.id)===String(entrega.id)&&e.motorista_id===perfil.user_id&&statusEntrega(e)!=='entregue'));
+}
+async function iniciarBaixa(id,arrivalNote=null){
+ if(perfil?.perfil!=='motorista')return false;
+ if(!permissionCodes.has('entregas.view')||!permissionCodes.has('entregas.complete')||!permissionCodes.has('entregas.upload_proof')){alert('Seu usuário não está autorizado a concluir entregas e enviar evidências.');return false;}
+ const x=entregasCache.find(e=>String(e.id)===String(id));
+ if(!podeAbrirBaixa(x)){alert('Entrega indisponível para este motorista.');return false;}
+ if(String(entregaEmBaixa?.id)===String(id)&&!document.getElementById('nova').classList.contains('hidden'))return true;
+ const previous=entregaEmBaixa, previousArrival=chegadaEmBaixa;
+ entregaEmBaixa=x;chegadaEmBaixa=arrivalNote;
+ // A baixa usa o formulário existente, mas nunca concede acesso à tela administrativa Nova Entrega.
+ if(!show('baixa')){entregaEmBaixa=previous;chegadaEmBaixa=previousArrival;alert('Não foi possível abrir a baixa. Tente novamente ou acione a central.');return false;}
  document.getElementById('programacaoMotorista').classList.add('hidden');
  document.querySelectorAll('.baixa-only').forEach(el=>el.classList.remove('hidden'));
  document.getElementById('finalizacaoTitulo').textContent='4. Confirmação';
@@ -522,7 +537,7 @@ async function iniciarBaixa(id){
  [nf,serie,chave,dest,cidade,uf,enderecoEntrega].forEach(el=>el.readOnly=true);
  pdf.required=false;pdf.closest('.upload').classList.add('hidden');
  pdf.closest('.panel').querySelector('label').classList.add('hidden');
- saveStatus.textContent=''; [recNome,recDoc,recFunc,obs,foto,fotoComprovante].forEach(e=>e.value=''); aceite.checked=false; coords=null; document.getElementById('fotoPreview').removeAttribute('src'); document.getElementById('fotoComprovantePreview').removeAttribute('src'); driverStep(0); gps();
+ saveStatus.textContent=''; [recNome,recDoc,recFunc,obs,foto,fotoComprovante].forEach(e=>e.value=''); aceite.checked=false; coords=null; document.getElementById('fotoPreview').removeAttribute('src'); document.getElementById('fotoComprovantePreview').removeAttribute('src'); driverStep(0); gps();return true;
 }
 async function salvarEntrega(){
  const admin=perfil?.perfil==='admin';
@@ -542,7 +557,7 @@ async function salvarEntrega(){
    await carregarEntregas();show('entregas');return;
   }
   exigirPermissao('entregas.complete');exigirPermissao('entregas.upload_proof');
-  if(!entregaEmBaixa)throw Error('Selecione uma entrega pendente em Minhas Entregas.');
+  if(!podeAbrirBaixa(entregaEmBaixa))throw Error('Selecione uma entrega pendente em Minhas Entregas.');
   if(!recNome.value.trim())throw Error('Informe o nome do recebedor.');
   if(!foto.files[0]){driverStep(1);throw Error('Tire uma foto do local da entrega.');}if(!fotoComprovante.files[0]){driverStep(2);throw Error('Anexe uma foto do comprovante da entrega.');}
   if(!aceite.checked)throw Error('Confirme o recebimento da mercadoria.');
@@ -552,10 +567,10 @@ async function salvarEntrega(){
   if(foto.files[0])fotoPath=await up(`${base}/foto_local_${clean(foto.files[0].name)}`,foto.files[0]);
   let fotoComprovantePath=entregaEmBaixa.foto_comprovante_path||null;
   if(fotoComprovante.files[0])fotoComprovantePath=await up(`${base}/foto_comprovante_${clean(fotoComprovante.files[0].name)}`,fotoComprovante.files[0]);
-  const payload={recebedor_nome:recNome.value.trim(),recebedor_documento:null,recebedor_funcao:recFunc.value||null,observacoes:obs.value||null,latitude:coords?.lat??null,longitude:coords?.lng??null,precisao_gps:coords?.acc??null,foto_path:fotoPath,foto_comprovante_path:fotoComprovantePath,confirmado:true,entregue_em:new Date().toISOString(),status:'entregue'};
+  const payload={recebedor_nome:recNome.value.trim(),recebedor_documento:null,recebedor_funcao:recFunc.value||null,observacoes:[obs.value.trim(),chegadaEmBaixa].filter(Boolean).join('\n')||null,latitude:coords?.lat??null,longitude:coords?.lng??null,precisao_gps:coords?.acc??null,foto_path:fotoPath,foto_comprovante_path:fotoComprovantePath,confirmado:true,entregue_em:new Date().toISOString(),status:'entregue'};
   const {data,error}=await sb.from('global_entregas').update(payload).eq('id',id).eq('motorista_id',perfil.user_id).neq('status','entregue').select('id').single();
   if(error)throw error;if(!data)throw Error('Entrega não encontrada ou sem permissão.');
-  entregaEmBaixa=null;saveStatus.textContent='Entrega concluída com sucesso.'; alert('Entrega realizada com sucesso! A próxima NF ou parada será preparada automaticamente.');
+  entregaEmBaixa=null;chegadaEmBaixa=null;saveStatus.textContent='Entrega concluída com sucesso.'; alert('Entrega realizada com sucesso! A próxima NF ou parada será preparada automaticamente.');
   const continueTrip=window.GlobalDriverManifestos?.onDeliverySaved;
   if(typeof continueTrip==='function'){
    let continued=false;
@@ -606,10 +621,11 @@ async function limparBaixa(id){
 function statusEntrega(x){return x.status||(x.confirmado?'entregue':'pendente')}
 let rotaAtual=null,mapaLeaflet=null,linhaRota=null,marcadorMotorista=null,marcadorDestino=null,gpsWatch=null,rotaUltimoCalculo=0,rotaUltimaPos=null;
 function mensagemRota(m){document.getElementById('rotaAviso').textContent=m}
-let navAtiva=false,navVoz=false,navDados=null,navPos=null,navDestino=null,navFalado='',navToken=0,navOcupado=false,navSpeedKmh=null;
+let navAtiva=false,navVoz=false,navDados=null,navPos=null,navDestino=null,navFalado='',navToken=0,navOcupado=false,navSpeedKmh=null,navGpsAt=null;
 function navTexto(id,t){const el=document.getElementById(id);if(!el)return;if(id==='navVoz'||id==='navAtivar'||id==='navTela'){el.setAttribute('aria-label',t);el.title=t;return}el.textContent=t}
 function falarNav(t){if(!navVoz||!window.speechSynthesis)return;try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='pt-BR';speechSynthesis.speak(u)}catch(_){}}
-function interacaoParado(){if(Number.isFinite(navSpeedKmh)){if(navSpeedKmh>5){alert('Por segurança, faça esta interação somente após estacionar em local seguro.');return false}return true}return confirm('Interaja somente com o veículo parado em local seguro. Confirma que está estacionado?')}
+function gpsRecente(){return Number.isFinite(navGpsAt)&&Date.now()-navGpsAt>=0&&Date.now()-navGpsAt<=30000;}
+function interacaoParado(){if(gpsRecente()&&Number.isFinite(navSpeedKmh)){if(navSpeedKmh>5){alert('Por segurança, faça esta interação somente após estacionar em local seguro.');return false}return true}return confirm('Interaja somente com o veículo parado em local seguro. Confirma que está estacionado?')}
 function alternarVoz(){if(!interacaoParado())return;navVoz=!navVoz;navTexto('navVoz',navVoz?'Desativar avisos por voz':'Ativar avisos por voz');if(navVoz)falarNav('Orientação por voz ativada');else if(window.speechSynthesis)speechSynthesis.cancel()}
 function ativarNav(){if(!permissionCodes.has('rotaIntegrada.pause')){alert('Permissão para pausar ou retomar navegação não concedida.');return}if(!interacaoParado())return;navAtiva=!navAtiva;monUltimo=0;navTexto('navAtivar',navAtiva?'Pausar navegação':'Retomar navegação');if(navAtiva&&navPos){mapaLeaflet.setView(navPos,17);atualizarNav(navPos)}else if(!navAtiva)falarNav('Navegação pausada')}
 function alternarMenuNav(){if(!interacaoParado())return;const m=document.getElementById('navMenu'),b=document.getElementById('navMenuToggle');m.hidden=!m.hidden;b.setAttribute('aria-expanded',String(!m.hidden))}
@@ -633,9 +649,22 @@ async function transmitirMonitor(p){const ponto=pontoCoordenadoValido(p?.coords?
 async function atualizarMonitor(){if(!temAcessoTela('monitoramento')||document.getElementById('monitoramento').classList.contains('hidden'))return;const {data,error}=await sb.functions.invoke('global-manifestos',{body:{action:'legacy-route-monitor'}});if(error||data?.error){document.getElementById('monResumo').textContent='Falha ao atualizar monitoramento';return}if(document.getElementById('monitoramento').classList.contains('hidden'))return;const positions=data?.positions||[];monRows=(data?.deliveries||[]).map(e=>({...e,pos:positions.find(p=>p.entrega_id===e.id)}));const ativo=e=>e.pos&&Date.now()-Date.parse(e.pos.atualizado_em)<90000;document.getElementById('monResumo').textContent=monRows.length+' abertas • '+monRows.filter(ativo).length+' com GPS recente';document.getElementById('monLista').innerHTML=monRows.map(e=>'<button class="btn darkbtn" style="text-align:left" onclick="selecionarMonitor(\''+esc(e.id)+'\')">NF '+esc(e.numero_nf)+' — '+esc(nomeDestinatario(e.destinatario))+' | '+esc(e.motorista_nome)+' | '+(ativo(e)?'GPS recente':e.pos?'Sem atualização':'Aguardando GPS')+'</button>').join('')||'Nenhuma rota aberta';if(monId&&!monRows.some(e=>e.id===monId))monId=null;if(!monId&&monRows.length)monId=monRows[0].id;desenharMonitor()}
 function selecionarMonitor(id){monId=id;desenharMonitor()}
 function desenharMonitor(){const e=monRows.find(x=>x.id===monId),p=e?.pos;const d=document.getElementById('monDetalhe');if(!window.L){d.textContent='Mapa indisponível';return}if(!monMap){monMap=L.map('monMapa').setView([-23.45,-46.6],9);L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(monMap);monLayer=L.layerGroup().addTo(monMap)}monLayer.clearLayers();monMap.invalidateSize();if(!p){d.textContent=e?'NF '+e.numero_nf+' — aguardando localização do motorista':'Nenhuma rota selecionada';return}d.textContent='NF '+e.numero_nf+' • Último GPS: '+new Date(p.atualizado_em).toLocaleString('pt-BR')+(p.restante_km!=null?' • '+Number(p.restante_km).toFixed(1)+' km restantes':'')+(p.chegada?' • Chegada estimada (jornada simulada): '+new Date(p.chegada).toLocaleString('pt-BR'):'');const pos=[p.latitude,p.longitude];L.circleMarker(pos,{radius:10,color:'#1769ff',fillOpacity:1}).addTo(monLayer).bindPopup('Última posição do motorista');if(p.destino_lat!=null&&p.destino_lng!=null){const dest=[p.destino_lat,p.destino_lng];L.marker(dest).addTo(monLayer).bindPopup('Destino');monMap.fitBounds([pos,dest],{padding:[30,30],maxZoom:15})}else monMap.setView(pos,15)}
-function pararGPS(){monUltimo=0;monMetrics=null;navToken++;navOcupado=false;navAtiva=false;navVoz=false;navDados=null;navPos=null;navDestino=null;navSpeedKmh=null;navFalado='';if(window.speechSynthesis)speechSynthesis.cancel();telaNav(false);navTexto('navAtivar','Retomar navegação');navTexto('navVoz','Ativar avisos por voz');navTexto('navInstrucao','Aguardando GPS e trajeto');navTexto('navTurnDistance','—');navTexto('navStreet','Aguardando nome da via');definirMetrica('navEta','—');definirMetrica('navTime','—');definirMetrica('navRemaining','—');if(gpsWatch!==null&&navigator.geolocation){navigator.geolocation.clearWatch(gpsWatch);gpsWatch=null}}
+function pararGPS(){monUltimo=0;monMetrics=null;navToken++;navOcupado=false;navAtiva=false;navVoz=false;navDados=null;navPos=null;navDestino=null;navSpeedKmh=null;navGpsAt=null;navFalado='';if(window.speechSynthesis)speechSynthesis.cancel();telaNav(false);navTexto('navAtivar','Retomar navegação');navTexto('navVoz','Ativar avisos por voz');navTexto('navInstrucao','Aguardando GPS e trajeto');navTexto('navTurnDistance','—');navTexto('navStreet','Aguardando nome da via');definirMetrica('navEta','—');definirMetrica('navTime','—');definirMetrica('navRemaining','—');if(gpsWatch!==null&&navigator.geolocation){navigator.geolocation.clearWatch(gpsWatch);gpsWatch=null}}
 function fecharRota(){pararGPS();rotaAtual=null;show('entregas')}
-function baixarEntregaDaRota(){if(!permissionCodes.has('rotaIntegrada.complete')||!permissionCodes.has('entregas.complete')||!permissionCodes.has('entregas.upload_proof')){alert('Permissão para concluir a parada e anexar evidências não concedida.');return}if(!rotaAtual)return;if(Number.isFinite(navSpeedKmh)&&navSpeedKmh>5){alert('Por segurança, pare em local seguro antes de confirmar a chegada.');return}if(!confirm('Você chegou ao destino e está estacionado em segurança?'))return;const id=rotaAtual.id;pararGPS();rotaAtual=null;iniciarBaixa(id)}
+async function baixarEntregaDaRota(){
+ if(!permissionCodes.has('rotaIntegrada.complete')||!podeAbrirBaixa(rotaAtual)){alert('Entrega indisponível ou permissão para concluir a parada e anexar evidências não concedida.');return false;}
+ if(gpsRecente()&&Number.isFinite(navSpeedKmh)&&navSpeedKmh>5){alert('Por segurança, pare em local seguro antes de confirmar a chegada.');return false;}
+ const limitations=[];
+ if(!gpsRecente()||!navPos)limitations.push('GPS indisponível ou desatualizado');
+ if(!navDestino)limitations.push('destino não localizado no mapa');
+ if(!navDados)limitations.push('trajeto não calculado');
+ // O mapa auxilia a operação, mas não determina se o motorista pode abrir as evidências.
+ const detail=limitations.length?'\n\n'+limitations.join('; ')+'. A chegada será confirmada manualmente.':'';
+ if(!confirm('Você chegou ao endereço da entrega e está estacionado em segurança?'+detail))return false;
+ const arrivalNote='Chegada declarada pelo motorista em '+new Date().toISOString()+' (confirmação manual; '+(limitations.join('; ')||'GPS e trajeto disponíveis, sem validação de proximidade')+').';
+ // A navegação só é encerrada se o formulário autorizado realmente abrir.
+ try{return await iniciarBaixa(rotaAtual.id,arrivalNote);}catch(error){alert('Não foi possível abrir as evidências: '+error.message);return false;}
+}
 function abrirNavegadorExterno(provider='google_maps'){
  if(!rotaAtual)return;
  const destino=[rotaAtual.endereco_entrega,rotaAtual.cidade,rotaAtual.uf,'Brasil'].filter(Boolean).join(', ');
@@ -651,7 +680,7 @@ async function abrirRotaEntrega(id){
  pararGPS();rotaUltimoCalculo=0;rotaUltimaPos=null;rotaAtual=x;show('rotaIntegrada');navAtiva=true;navVoz=true;navTexto('navAtivar','Pausar navegação');navTexto('navVoz','Voz: ligada');telaNav(true);falarNav('Iniciando viagem. Aguarde a localização do destino.');
  document.getElementById('rotaResumo').textContent='NF '+(x.numero_nf||'')+' — '+[x.endereco_entrega,x.cidade,x.uf].filter(Boolean).join(', ');
  mensagemRota('Localizando destino e aguardando autorização de GPS...');
- if(!window.L){mensagemRota('Mapa indisponível neste momento. Use a opção Google Maps.');return}
+ if(!window.L){mensagemRota('Mapa indisponível neste momento. Use a opção Google Maps.');navTexto('navStreet','Mapa indisponível. Confirme a chegada quando estiver no destino.');return}
  if(!mapaLeaflet){mapaLeaflet=L.map('mapaInterno',{rotate:typeof L.Map?.prototype?.setHeading==='function',rotateControl:false,touchRotate:false,dragRotate:false,shiftKeyRotate:false}).setView([-23.45,-46.6],10);L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(mapaLeaflet)}
  if(linhaRota){mapaLeaflet.removeLayer(linhaRota);linhaRota=null}
  if(marcadorMotorista){mapaLeaflet.removeLayer(marcadorMotorista);marcadorMotorista=null}
@@ -666,7 +695,7 @@ async function abrirRotaEntrega(id){
    let detalhe=geo?.error||'';
    if(geoError?.context?.json){try{const d=await geoError.context.json();detalhe=[d.error,d.status].filter(Boolean).join(' — ')}catch(_){}}
    if(!rotaAtual||rotaAtual.id!==idAtual||token!==navToken)return;
-   mensagemRota('Não foi possível calcular a rota: '+(detalhe||'falha na localização do destino')+'.');
+   mensagemRota('Não foi possível calcular a rota: '+(detalhe||'falha na localização do destino')+'.');navTexto('navStreet','Destino não localizado. Confirme a chegada quando estiver no endereço.');
    return;
   }
   navDestino=destino;
@@ -674,10 +703,10 @@ async function abrirRotaEntrega(id){
   marcadorDestino=L.marker(destino).addTo(mapaLeaflet).bindPopup('Destino: '+(nomeDestinatario(x.destinatario)||'Entrega'));
   mapaLeaflet.setView(destino,14);
   mensagemRota('Destino localizado pelo Google. Confirme o ponto antes de viajar. Aguardando GPS...');
-  if(!navigator.geolocation){mensagemRota('GPS indisponível. Use a navegação externa.');return}
+  if(!navigator.geolocation){mensagemRota('GPS indisponível. Use a navegação externa.');navTexto('navStreet','GPS indisponível. Confirme a chegada no endereço.');return}
   gpsWatch=navigator.geolocation.watchPosition(p=>{
    if(!rotaAtual||rotaAtual.id!==idAtual||token!==navToken)return;
-   const origem=pontoCoordenadoValido(p.coords.latitude,p.coords.longitude);if(!origem){mensagemRota('Coordenadas GPS inválidas. A última posição válida foi mantida; aguardando nova leitura.');return}navSpeedKmh=Number.isFinite(p.coords.speed)?p.coords.speed*3.6:null;
+   const origem=pontoCoordenadoValido(p.coords.latitude,p.coords.longitude);if(!origem){navGpsAt=null;navSpeedKmh=null;mensagemRota('Coordenadas GPS inválidas. A última posição válida foi mantida; aguardando nova leitura.');return}navGpsAt=p.timestamp;navSpeedKmh=Number.isFinite(p.coords.speed)?p.coords.speed*3.6:null;
    navPos=origem;atualizarSetaDirecional(origem,p.coords.heading);const desvio=atualizarNav(origem);transmitirMonitor(p);const now=Date.now();
    if(navOcupado|| (rotaUltimoCalculo&&now-rotaUltimoCalculo<30000)|| (navDados&&!(desvio>100)&&now-rotaUltimoCalculo<120000))return;navOcupado=true;
    rotaUltimoCalculo=now;rotaUltimaPos=origem;
@@ -685,8 +714,8 @@ async function abrirRotaEntrega(id){
     .then(r=>{if(!r.ok)throw Error('Rota indisponível');return r.json()})
     .then(j=>{if(!rotaAtual||rotaAtual.id!==idAtual||token!==navToken)return;if(!j.routes?.length)throw Error('Sem rota');const rt=j.routes[0];if(linhaRota)mapaLeaflet.removeLayer(linhaRota);linhaRota=L.geoJSON(rt.geometry,{style:{color:'#1769ff',weight:6,opacity:.95}}).addTo(mapaLeaflet);navDados=rt;if(!navAtiva)mapaLeaflet.fitBounds(linhaRota.getBounds(),{padding:[25,25]});atualizarNav(navPos||origem);atualizarSetaDirecional(navPos||origem,navSpeedKmh===null?undefined:p.coords?.heading);mensagemRota('GPS ativo. Estimativas de rota sem trânsito em tempo real; siga a sinalização.')})
     .catch(()=>{if(token===navToken)mensagemRota('Não foi possível atualizar o trajeto. Use Google Maps para navegação.')}).finally(()=>{if(token===navToken)navOcupado=false});
-  },e=>mensagemRota('GPS não disponível: '+e.message+'. Você pode abrir o Google Maps.'),{enableHighAccuracy:true,maximumAge:10000,timeout:20000});
- }catch(e){mensagemRota('Não foi possível localizar o destino no mapa integrado. '+e.message+'. Use Google Maps.')}
+  },e=>{if(token!==navToken)return;navGpsAt=null;navSpeedKmh=null;mensagemRota('GPS não disponível: '+e.message+'. Você pode abrir o Google Maps.');navTexto('navStreet','GPS indisponível. Confirme a chegada no endereço.');},{enableHighAccuracy:true,maximumAge:10000,timeout:20000});
+ }catch(e){if(token===navToken){mensagemRota('Não foi possível localizar o destino no mapa integrado. '+e.message+'. Use Google Maps.');navTexto('navStreet','Mapa indisponível. Confirme a chegada no endereço.');}}
 }
 function botaoMapa(x){return x.endereco_entrega&&permissionCodes.has('rotaIntegrada.navigate')?` <button type="button" class="btn darkbtn" onclick="abrirRotaEntrega('${esc(x.id)}')">📍 Iniciar rota</button>`:''}
 function statusAcao(x){
@@ -747,11 +776,11 @@ async function abrirComprovante(id){
 }
 function fecharComprovante(){document.getElementById('proofModal').classList.add('hidden');document.body.classList.remove('proof-open')}
 function esc(v=''){return String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
-window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get motoristas(){return motoristasCache},get entregas(){return entregasCache},get navigationActive(){return navAtiva},get session(){return sb.auth.getSession()},hasPermission:(code)=>permissionCodes.has(code),hasScreenAccess:temAcessoTela,show,carregarEntregas,carregarUsuarios};
+window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get motoristas(){return motoristasCache},get entregas(){return entregasCache},get navigationActive(){return navAtiva},get proofDeliveryId(){return entregaEmBaixa?.id||null},get arrivalNote(){return chegadaEmBaixa},get session(){return sb.auth.getSession()},hasPermission:(code)=>permissionCodes.has(code),hasScreenAccess:temAcessoTela,show,carregarEntregas,carregarUsuarios};
 (async()=>{let {data}=await sb.auth.getSession();if(data.session)await iniciar(data.session.user)})();
 </script>
 <script src="global-driver-core.js?v=appointment-informational-only-20261217"></script>
-<script src="global-driver-manifests.js?v=operational-visibility-20261217"></script>
+<script src="global-driver-manifests.js?v=arrival-proof-20261218"></script>
 
 <script>
 (() => {
