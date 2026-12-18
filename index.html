@@ -221,7 +221,7 @@ body.nav-screen{overflow:hidden!important}
  <div class="panel"><h2>Usuários cadastrados</h2><div style="overflow:auto"><table><thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Status</th><th>Editar acessos</th><th>Ativar/Inativar</th></tr></thead><tbody id="listaUsuarios"></tbody></table></div></div>
 </section>
 
-<section id="nova" class="page hidden"><div id="driverWizard" class="driver-only"><div id="driverProgress"></div><div id="driverProgressBar" aria-hidden="true"></div><h1 id="driverTitle"></h1><p id="driverHint"></p></div>
+<section id="nova" class="page hidden"><div id="driverWizard" class="driver-only"><div id="driverProgress"></div><div id="driverProgressBar" aria-hidden="true"></div><h1 id="driverTitle"></h1><p id="driverHint"></p><p id="driverDraftStatus" class="status hidden" role="status" aria-live="polite"></p></div>
  <h1>Nova Entrega</h1><div class="sub">Comprovante digital de recebimento</div>
  <div class="panel"><h2>1. Nota Fiscal</h2><div id="programacaoMotorista" class="hidden"><label>Motorista responsável *</label><select id="motoristaSelecionado"><option value="">Selecione o motorista</option></select><div class="status">A entrega será disponibilizada automaticamente ao motorista selecionado.</div></div>
   <label>PDF da Nota Fiscal *</label><div class="upload"><input id="pdf" type="file" accept="application/pdf,.pdf"><small id="pdfNome">Selecione o DANFE em PDF.</small></div>
@@ -295,6 +295,7 @@ body.nav-screen{overflow:hidden!important}
  </div>
 </div>
 
+<script src="global-driver-proof-drafts.js?v=pilot-20261218-1"></script>
 <script>
 const SB_URL='https://gdlgceoliupjinkgunxe.supabase.co', SB_KEY='sb_publishable_CG8-Cflr7Wk0QyMJJyKwdw_GmYQ3FFn';
 const sb=supabase.createClient(SB_URL,SB_KEY);
@@ -319,7 +320,7 @@ async function loadPermissionCatalog(){const {data,error}=await sb.from('global_
 async function loadAdminPermissionCatalog(){let result=await sb.from('global_driver_permission_catalog').select('permission_code,screen_code,screen_label,action_code,action_label,enabled,screen_matrix_managed').order('sort_order');if(result.error){const fallback=await sb.from('global_driver_permission_catalog').select('permission_code,screen_code,screen_label,action_code,action_label,enabled').order('sort_order');if(fallback.error)throw fallback.error;permissionCatalogAdmin=(fallback.data||[]).map(x=>({...x,screen_matrix_managed:MATRIX_SCREEN_PERMISSION_CODES.has(x.permission_code)}));return}permissionCatalogAdmin=result.data||[]}
 
 function stopAccountStatusGuard(){if(accountStatusTimer){clearInterval(accountStatusTimer);accountStatusTimer=null}}
-async function forceSignOutInactiveAccount(){stopAccountStatusGuard();try{pararGPS()}catch{}try{clearInterval(monTimer)}catch{}permissionCodes.clear();perfil=null;entregasCache=[];dashboardRecentCache=[];dashboardLoadId++;proofRequestId++;document.getElementById('listaEntregas').replaceChildren();document.getElementById('recentes').replaceChildren();document.getElementById('monLista').replaceChildren();document.getElementById('app').classList.add('hidden');document.getElementById('login').classList.remove('hidden');document.body.classList.remove('driver-mode');loginStatus.textContent='Sua conta foi inativada. Entre em contato com o administrador.';try{const {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'})}catch{try{await sb.auth.signOut({scope:'local'})}catch{}}}
+async function forceSignOutInactiveAccount(){const draftProfile=perfil;stopAccountStatusGuard();try{pararGPS()}catch{}try{clearInterval(monTimer)}catch{}permissionCodes.clear();perfil=null;entregasCache=[];dashboardRecentCache=[];dashboardLoadId++;proofRequestId++;document.getElementById('listaEntregas').replaceChildren();document.getElementById('recentes').replaceChildren();document.getElementById('monLista').replaceChildren();document.getElementById('app').classList.add('hidden');document.getElementById('login').classList.remove('hidden');document.body.classList.remove('driver-mode');loginStatus.textContent='Sua conta foi inativada. Entre em contato com o administrador.';await window.GlobalProofDrafts?.logout(draftProfile);try{const {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'})}catch{try{await sb.auth.signOut({scope:'local'})}catch{}}}
 async function checkCurrentAccountStatus(){if(!perfil||accountStatusCheck)return true;accountStatusCheck=true;try{const {data,error}=await sb.from('global_entrega_usuarios').select('ativo').eq('user_id',perfil.user_id).maybeSingle();if(error)return true;if(!data||data.ativo!==true){await forceSignOutInactiveAccount();return false}return true}finally{accountStatusCheck=false}}
 function startAccountStatusGuard(){stopAccountStatusGuard();void checkCurrentAccountStatus();accountStatusTimer=setInterval(()=>void checkCurrentAccountStatus(),15000);if(!accountStatusListenerInstalled){document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void checkCurrentAccountStatus()});accountStatusListenerInstalled=true}}
 
@@ -353,8 +354,8 @@ async function iniciar(user){
  else if(first)show(first);
  startAccountStatusGuard();
 }
-async function sair(){stopAccountStatusGuard();try{pararGPS()}catch{}let {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'});location.reload()}
-function show(id,btn){if(id==='baixa'){if(!podeAbrirBaixa(entregaEmBaixa))return false;}else if(!temAcessoTela(id))return false;const page=document.getElementById(id==='baixa'?'nova':id);if(!page)return false;clearInterval(monTimer);if(id==='monitoramento'){setTimeout(atualizarMonitor,100);monTimer=setInterval(atualizarMonitor,30000)}document.querySelectorAll('.page').forEach(x=>x.classList.add('hidden'));page.classList.remove('hidden');document.querySelectorAll('.navbtn').forEach(x=>x.classList.remove('active'));if(btn)btn.classList.add('active');if(id!=='rotaIntegrada'&&rotaAtual){pararGPS();rotaAtual=null}if(id==='dashboard')carregarDashboard();if(id==='entregas')carregarEntregas();if(id==='motoristas')carregarUsuarios();if(id==='nova'&&(perfil?.perfil==='admin'||!entregaEmBaixa))prepararNovaEntrega();return true;}
+async function sair(){stopAccountStatusGuard();try{pararGPS()}catch{}await window.GlobalProofDrafts?.logout(perfil);let {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'});location.reload()}
+function show(id,btn){if(id==='baixa'){if(!podeAbrirBaixa(entregaEmBaixa))return false;}else if(!temAcessoTela(id))return false;const page=document.getElementById(id==='baixa'?'nova':id);if(!page)return false;window.GlobalProofDrafts?.flush();clearInterval(monTimer);if(id==='monitoramento'){setTimeout(atualizarMonitor,100);monTimer=setInterval(atualizarMonitor,30000)}document.querySelectorAll('.page').forEach(x=>x.classList.add('hidden'));page.classList.remove('hidden');document.querySelectorAll('.navbtn').forEach(x=>x.classList.remove('active'));if(btn)btn.classList.add('active');if(id!=='rotaIntegrada'&&rotaAtual){pararGPS();rotaAtual=null}if(id==='dashboard')carregarDashboard();if(id==='entregas')carregarEntregas();if(id==='motoristas')carregarUsuarios();if(id==='nova'&&(perfil?.perfil==='admin'||!entregaEmBaixa))prepararNovaEntrega();return true;}
  async function carregarTudo(){await Promise.all([carregarEntregas(),carregarUsuarios()]);}
 function canCreateMotoristAccount(){return !!perfil&&perfil.ativo===true&&permissionCodes.has('motoristas.view')&&permissionCodes.has('motoristas.create')&&(perfil.perfil==='rastreamento'||(perfil.perfil==='admin'&&permissionCodes.has('motoristas.manage_permissions')))}
 function refreshUserCreationPanel(){const panel=document.getElementById('userCreationPanel'),delegated=perfil?.perfil==='rastreamento'&&canCreateMotoristAccount(),admin=perfil?.perfil==='admin'&&canCreateMotoristAccount();if(!panel)return;panel.classList.toggle('hidden',!(delegated||admin));const profileField=document.getElementById('mProfileField'),title=document.getElementById('userCreationTitle'),submit=panel.querySelector('button[onclick="criarUsuario()"]');profileField?.classList.toggle('hidden',delegated);mPerfil.disabled=delegated;if(delegated)mPerfil.value='motorista';if(title)title.textContent=delegated?'Cadastrar novo motorista':'Novo usuário';if(submit)submit.textContent=delegated?'Cadastrar motorista':'Cadastrar usuário';mPermissionFieldset.classList.toggle('hidden',delegated||mPerfil.value==='motorista');if(delegated)mRolePermissionNote.textContent='Cadastro restrito: esta conta pode criar somente Motoristas. As permissões operacionais padrão e o escopo individual do motorista são aplicados automaticamente.';else if(admin)atualizarCamposPerfil()}
@@ -409,7 +410,7 @@ function gps(){
  const unavailable=()=>{if(current())gpsStatus.textContent='GPS indisponível. Continue com as fotos e demais evidências.';};
  gpsStatus.textContent='Capturando...';
  if(!navigator.geolocation){unavailable();return;}
- try{navigator.geolocation.getCurrentPosition(p=>{if(!current())return;const point=pontoCoordenadoValido(p.coords.latitude,p.coords.longitude);if(!point){unavailable();return;}coords={lat:point[0],lng:point[1],acc:p.coords.accuracy};gpsStatus.textContent='Localização capturada automaticamente.'},unavailable,{enableHighAccuracy:true,timeout:12000,maximumAge:0});}catch(_){unavailable();}
+ try{navigator.geolocation.getCurrentPosition(p=>{if(!current())return;const point=pontoCoordenadoValido(p.coords.latitude,p.coords.longitude);if(!point){unavailable();return;}coords={lat:point[0],lng:point[1],acc:p.coords.accuracy};gpsStatus.textContent='Localização capturada automaticamente.';window.GlobalProofDrafts?.changed(true,false)},unavailable,{enableHighAccuracy:true,timeout:12000,maximumAge:0});}catch(_){unavailable();}
 }
 let now=new Date();data.value=now.toISOString().slice(0,10);hora.value=now.toTimeString().slice(0,5);
 
@@ -524,6 +525,7 @@ async function iniciarBaixa(id,arrivalNote=null){
  const x=entregasCache.find(e=>String(e.id)===String(id));
  if(!podeAbrirBaixa(x)){alert('Entrega indisponível para este motorista.');return false;}
  if(String(entregaEmBaixa?.id)===String(id)&&!document.getElementById('nova').classList.contains('hidden'))return true;
+ window.GlobalProofDrafts?.flush();
  const previous=entregaEmBaixa, previousArrival=chegadaEmBaixa;
  entregaEmBaixa=x;chegadaEmBaixa=arrivalNote;
  // A baixa usa o formulário existente, mas nunca concede acesso à tela administrativa Nova Entrega.
@@ -539,7 +541,39 @@ async function iniciarBaixa(id,arrivalNote=null){
  [nf,serie,chave,dest,cidade,uf,enderecoEntrega].forEach(el=>el.readOnly=true);
  pdf.required=false;pdf.closest('.upload').classList.add('hidden');
  pdf.closest('.panel').querySelector('label').classList.add('hidden');
- saveStatus.textContent=''; [recNome,recDoc,recFunc,obs,foto,fotoComprovante].forEach(e=>e.value=''); aceite.checked=false; coords=null; document.getElementById('fotoPreview').removeAttribute('src'); document.getElementById('fotoComprovantePreview').removeAttribute('src'); driverStep(0); gps();return true;
+ saveStatus.textContent=''; [recNome,recDoc,recFunc,obs,foto,fotoComprovante].forEach(e=>e.value=''); aceite.checked=false; coords=null; document.getElementById('fotoPreview').removeAttribute('src'); document.getElementById('fotoComprovantePreview').removeAttribute('src'); driverStep(0); gps();
+ if(window.GlobalProofDrafts){
+  const notice=document.getElementById('driverDraftStatus'), userId=perfil.user_id;
+  notice.classList.add('hidden');notice.textContent='';
+  const form=document.getElementById('nova'),pilotLink=new URLSearchParams(location.search).get('piloto')==='global-driver-2';
+  if(pilotLink)form.inert=true;
+  try{await window.GlobalProofDrafts.open({profile:perfil,deliveryId:id,
+   current:()=>perfil?.user_id===userId&&String(entregaEmBaixa?.id)===String(id)&&podeAbrirBaixa(entregaEmBaixa)&&!document.getElementById('nova').classList.contains('hidden'),
+   status:message=>{notice.textContent=message;notice.classList.remove('hidden');},
+   capture:()=>({name:recNome.value,sector:recFunc.value,notes:obs.value,localPhoto:foto.files[0]||null,proofPhoto:fotoComprovante.files[0]||null,coords:coords?{...coords}:null,arrivalNote:chegadaEmBaixa,day:data.value,time:hora.value,stage:driverStage}),
+   restore:draft=>restorePilotProofDraft(draft)});}finally{if(pilotLink)form.inert=false;}
+ }
+ return true;
+}
+function restorePilotProofDraft(draft){
+ recNome.value=String(draft.name||'');recFunc.value=String(draft.sector||'');obs.value=String(draft.notes||'');
+ if(!chegadaEmBaixa&&draft.arrivalNote)chegadaEmBaixa=String(draft.arrivalNote);
+ aceite.checked=false;
+ const restorePhoto=(input,blob)=>{
+  if(!blob)return true;
+  try{const transfer=new DataTransfer();const file=blob instanceof File?blob:new File([blob],'foto.jpg',{type:blob.type||'image/jpeg'});transfer.items.add(file);input.files=transfer.files;const preview=document.getElementById(input.id+'Preview');preview.src=URL.createObjectURL(input.files[0]);preview.style.display='block';return true;}catch{return false;}
+ };
+ const localOk=restorePhoto(foto,draft.localPhoto),proofOk=restorePhoto(fotoComprovante,draft.proofPhoto);
+ // Preserve the GPS captured during the original proof instead of using a new location after reopening.
+ proofGpsRequest++;
+ const point=draft.coords&&pontoCoordenadoValido(draft.coords.lat,draft.coords.lng);
+ coords=point?{lat:point[0],lng:point[1],acc:draft.coords.acc??null}:null;
+ gpsStatus.textContent=coords?'Localização da baixa recuperada.':'GPS não registrado no rascunho.';
+ if(draft.day)data.value=draft.day;if(draft.time)hora.value=draft.time;
+ const availableStage=!recNome.value.trim()?0:!foto.files[0]?1:!fotoComprovante.files[0]?2:3;
+ const restoredStage=Math.min(availableStage,Math.max(0,Number.isInteger(draft.stage)?draft.stage:0));
+ driverStep(restoredStage,true);
+ return localOk&&proofOk;
 }
 async function salvarEntrega(){
  const admin=perfil?.perfil==='admin';
@@ -572,6 +606,7 @@ async function salvarEntrega(){
   const payload={recebedor_nome:recNome.value.trim(),recebedor_documento:null,recebedor_funcao:recFunc.value||null,observacoes:[obs.value.trim(),chegadaEmBaixa].filter(Boolean).join('\n')||null,latitude:coords?.lat??null,longitude:coords?.lng??null,precisao_gps:coords?.acc??null,foto_path:fotoPath,foto_comprovante_path:fotoComprovantePath,confirmado:true,entregue_em:new Date().toISOString(),status:'entregue'};
   const {data,error}=await sb.from('global_entregas').update(payload).eq('id',id).eq('motorista_id',perfil.user_id).neq('status','entregue').select('id').single();
   if(error)throw error;if(!data)throw Error('Entrega não encontrada ou sem permissão.');
+  await window.GlobalProofDrafts?.completed(perfil.user_id,id);
   entregaEmBaixa=null;chegadaEmBaixa=null;saveStatus.textContent='Entrega concluída com sucesso.'; alert('Entrega realizada com sucesso! A próxima NF ou parada será preparada automaticamente.');
   const continueTrip=window.GlobalDriverManifestos?.onDeliverySaved;
   if(typeof continueTrip==='function'){
@@ -767,7 +802,7 @@ function statusAcao(x){
 function row(x){return `<tr><td>${esc(x.numero_nf)}</td><td>${esc(nomeDestinatario(x.destinatario))}</td><td>${esc(x.motorista_nome||'')}</td><td>${esc(String(x.entregue_em||x.created_at||'').slice(0,10))}</td><td>${statusAcao(x)}</td><td>${proofButton(x)}</td></tr>`}
 let driverStage=0;
 function renderDriverHome(){const a=entregasCache.filter(x=>x.motorista_id===perfil.user_id&&statusEntrega(x)!=='entregue').sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at)));const el=document.getElementById('driverHome');el.innerHTML='<h1>Minhas entregas</h1><p>'+a.length+' entrega(s) aguardando você</p>'+ (a.length?a.map((x,i)=>'<div class="panel"><small>'+(i===0?'PRÓXIMA ENTREGA':'ENTREGA '+(i+1))+'</small><h2>'+esc(nomeDestinatario(x.destinatario))+'</h2><p>NF '+esc(x.numero_nf)+' · '+esc([x.cidade,x.uf].filter(Boolean).join(' - '))+'</p><p>'+esc(x.endereco_entrega||'Endereço não cadastrado')+'</p><button class="btn orange" onclick="abrirRotaEntrega(\''+esc(x.id)+'\')">Iniciar viagem</button></div>').join(''):'<div class="panel">Tudo certo! Nenhuma entrega pendente.</div>');}
-function driverStep(n){driverStage=n;const panels=[...document.querySelectorAll('#nova > .panel')];panels.forEach((p,i)=>p.classList.toggle('driver-current',i===n+1));const titles=['Quem recebeu a mercadoria?','Foto do local da entrega','Foto do comprovante','Confirme a entrega'];const hints=['Informe o nome do recebedor.','Tire uma foto nítida do local da entrega.','Anexe a foto legível do comprovante de recebimento.','Confira os dados e finalize.'];document.getElementById('driverProgress').textContent='Etapa '+(n+1)+' de 4';document.getElementById('driverProgressBar').style.setProperty('--progress',((n+1)*25)+'%');if(n===1){const now=new Date();data.value=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');hora.value=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');gps();}document.getElementById('driverTitle').textContent=titles[n];document.getElementById('driverHint').textContent=hints[n];document.querySelector('#driverControls button:first-child').classList.toggle('hidden',n===3);document.querySelector('#driverControls button:nth-child(2)').classList.toggle('hidden',n===0);window.scrollTo(0,0);}
+function driverStep(n,restoringDraft=false){driverStage=n;const panels=[...document.querySelectorAll('#nova > .panel')];panels.forEach((p,i)=>p.classList.toggle('driver-current',i===n+1));const titles=['Quem recebeu a mercadoria?','Foto do local da entrega','Foto do comprovante','Confirme a entrega'];const hints=['Informe o nome do recebedor.','Tire uma foto nítida do local da entrega.','Anexe a foto legível do comprovante de recebimento.','Confira os dados e finalize.'];document.getElementById('driverProgress').textContent='Etapa '+(n+1)+' de 4';document.getElementById('driverProgressBar').style.setProperty('--progress',((n+1)*25)+'%');if(n===1&&!restoringDraft){const now=new Date();data.value=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');hora.value=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');gps();}document.getElementById('driverTitle').textContent=titles[n];document.getElementById('driverHint').textContent=hints[n];document.querySelector('#driverControls button:first-child').classList.toggle('hidden',n===3);document.querySelector('#driverControls button:nth-child(2)').classList.toggle('hidden',n===0);window.scrollTo(0,0);if(!restoringDraft)window.GlobalProofDrafts?.changed(true);}
 function driverNext(){if(driverStage===0&&!recNome.value.trim()){alert('Informe o nome de quem recebeu.');recNome.focus();return}if(driverStage===1&&!foto.files[0]){alert('Tire uma foto do local da entrega antes de continuar.');return}if(driverStage===2&&!fotoComprovante.files[0]){alert('Anexe a foto do comprovante antes de continuar.');return}if(driverStage<3)driverStep(driverStage+1);}
 function renderEntregas(){
  if(perfil?.perfil==="motorista")renderDriverHome();
@@ -844,6 +879,11 @@ async function abrirComprovante(id){
 }
 function fecharComprovante(){proofRequestId++;document.getElementById('proofModal').classList.add('hidden');document.body.classList.remove('proof-open')}
 function esc(v=''){return String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
+for(const field of [recNome,recFunc,obs,foto,fotoComprovante]){
+ field.addEventListener(field.type==='file'?'change':'input',()=>window.GlobalProofDrafts?.changed(field.type==='file'));
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')window.GlobalProofDrafts?.flush();});
+window.addEventListener('pagehide',()=>window.GlobalProofDrafts?.flush());
 window.GlobalDriverLegacy={get sb(){return sb},get perfil(){return perfil},get motoristas(){return motoristasCache},get entregas(){return entregasCache},get navigationActive(){return navAtiva},get proofDeliveryId(){return entregaEmBaixa?.id||null},get arrivalNote(){return chegadaEmBaixa},get session(){return sb.auth.getSession()},hasPermission:(code)=>permissionCodes.has(code),hasScreenAccess:temAcessoTela,show,carregarEntregas,carregarUsuarios};
 (async()=>{let {data}=await sb.auth.getSession();if(data.session)await iniciar(data.session.user)})();
 </script>
