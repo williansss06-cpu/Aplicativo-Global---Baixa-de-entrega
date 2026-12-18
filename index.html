@@ -248,11 +248,11 @@ body.nav-screen{overflow:hidden!important}
 <section id="rotaIntegrada" class="page hidden gd-navigation-page">
  <h1>Rota da entrega</h1><div class="sub" id="rotaResumo">Carregando destino...</div>
  <div class="panel gd-navigation-panel">
-  <div id="navTop" class="gd-nav-top"><div id="gdTripRouteSummary" class="gd-trip-route-summary">Destino atual</div><div class="gd-nav-turn"><b id="navInstrucao">Aguardando GPS e trajeto</b><span id="navTurnDistance">—</span></div><div id="navStreet">Aguardando nome da via</div></div>
+  <div id="navTop" class="gd-nav-top"><div id="gdTripRouteSummary" class="gd-trip-route-summary">Destino atual</div><div class="gd-nav-turn"><b id="navInstrucao">Aguardando GPS e trajeto</b><span id="navTurnDistance">—</span></div><div id="navStreet">Aguardando nome da via</div><div id="gdArrivalPilotHint" class="hidden" role="status" aria-live="polite" style="margin-top:5px;padding:5px 8px;border-radius:6px;background:#dff6e8;color:#14532d;font-size:12px;font-weight:700;line-height:1.3">GPS indica chegada. Confirme o endereço.</div></div>
   <div id="mapaInterno" class="gd-navigation-map" style="height:min(62vh,540px);min-height:300px;border-radius:12px;overflow:hidden;background:#e9edf0"></div>
   <div id="navMetricas" class="gd-nav-metrics"><div><small>Chegada</small><b id="navEta">—</b></div><div><small>Tempo restante</small><b id="navTime">—</b></div><div><small>Distância</small><b id="navRemaining">—</b></div></div>
   <div class="gd-nav-controls"><button class="gd-nav-icon" id="navVoz" type="button" onclick="alternarVoz()" aria-label="Desativar avisos por voz" title="Avisos por voz">◖))</button><button class="gd-nav-icon" id="navAtivar" type="button" onclick="ativarNav()" aria-label="Pausar navegação" title="Pausar navegação">Ⅱ</button><button class="gd-nav-icon gd-nav-message driver-only" id="gdNavMessages" type="button" data-gd-nav-message="" aria-label="Mensagens não lidas" title="Mensagens">✉<span class="gd-unread-badge" data-gd-unread-count hidden>0</span></button><button class="gd-nav-icon" id="navNotes" type="button" onclick="consultarObservacoesNav()" aria-label="Consultar observações operacionais" title="Observações">i</button><div class="gd-nav-menu-wrap"><button class="gd-nav-icon" id="navMenuToggle" type="button" onclick="alternarMenuNav()" aria-label="Mais opções" aria-expanded="false" title="Mais opções">⋮</button><div id="navMenu" class="gd-nav-menu" hidden><button type="button" onclick="menuNavAcao('failure')">Registrar tentativa sem entrega</button><button type="button" onclick="menuNavAcao('waze')">Abrir no Waze</button><button type="button" onclick="menuNavAcao('google_maps')">Abrir no Google Maps</button><button type="button" onclick="menuNavAcao('deliveries')">Voltar às entregas</button><button type="button" onclick="menuNavAcao('fullscreen')">Sair da tela cheia</button><button type="button" onclick="menuNavAcao('reorder')">Alterar sequência</button></div></div></div>
-  <button class="btn orange gd-nav-arrived" type="button" onclick="baixarEntregaDaRota()">CHEGUEI AO DESTINO</button>
+  <button id="gdArrivedButton" class="btn orange gd-nav-arrived" type="button" onclick="baixarEntregaDaRota()">CHEGUEI AO DESTINO</button>
   <p id="rotaAviso" role="status">Obtendo sua localização...</p>
   <div id="gdTripRouteNotes" class="gd-hidden" aria-hidden="true"></div>
  </div>
@@ -298,6 +298,7 @@ body.nav-screen{overflow:hidden!important}
 <script src="global-driver-proof-drafts.js?v=pilot-20261218-2"></script>
 <script src="global-driver-proof-outbox.js?v=pilot-20261218-2"></script>
 <script src="global-driver-gps-policy.js?v=pilot-20261218-3"></script>
+<script src="global-driver-arrival.js?v=pilot-20261218-4"></script>
 <script>
 const SB_URL='https://gdlgceoliupjinkgunxe.supabase.co', SB_KEY='sb_publishable_CG8-Cflr7Wk0QyMJJyKwdw_GmYQ3FFn';
 const sb=supabase.createClient(SB_URL,SB_KEY);
@@ -725,7 +726,7 @@ function falarNav(t){if(!navVoz||!window.speechSynthesis)return;try{speechSynthe
 function gpsRecente(){return Number.isFinite(navGpsAt)&&Date.now()-navGpsAt>=0&&Date.now()-navGpsAt<=30000;}
 function interacaoParado(){if(gpsRecente()&&Number.isFinite(navSpeedKmh)){if(navSpeedKmh>5){alert('Por segurança, faça esta interação somente após estacionar em local seguro.');return false}return true}return confirm('Interaja somente com o veículo parado em local seguro. Confirma que está estacionado?')}
 function alternarVoz(){if(!interacaoParado())return;navVoz=!navVoz;navTexto('navVoz',navVoz?'Desativar avisos por voz':'Ativar avisos por voz');if(navVoz)falarNav('Orientação por voz ativada');else if(window.speechSynthesis)speechSynthesis.cancel()}
-function ativarNav(){if(!permissionCodes.has('rotaIntegrada.pause')){alert('Permissão para pausar ou retomar navegação não concedida.');return}if(!interacaoParado())return;navAtiva=!navAtiva;monUltimo=0;encerrarGpsPiloto();if(navAtiva)iniciarGpsPiloto();navTexto('navAtivar',navAtiva?'Pausar navegação':'Retomar navegação');if(navAtiva&&navPos){mapaLeaflet.setView(navPos,17);atualizarNav(navPos)}else if(!navAtiva)falarNav('Navegação pausada')}
+function ativarNav(){if(!permissionCodes.has('rotaIntegrada.pause')){alert('Permissão para pausar ou retomar navegação não concedida.');return}if(!interacaoParado())return;navAtiva=!navAtiva;monUltimo=0;encerrarGpsPiloto();if(navAtiva)iniciarGpsPiloto();limparChegadaPiloto();navTexto('navAtivar',navAtiva?'Pausar navegação':'Retomar navegação');if(navAtiva&&navPos){mapaLeaflet.setView(navPos,17);atualizarNav(navPos)}else if(!navAtiva)falarNav('Navegação pausada')}
 function alternarMenuNav(){if(!interacaoParado())return;const m=document.getElementById('navMenu'),b=document.getElementById('navMenuToggle');m.hidden=!m.hidden;b.setAttribute('aria-expanded',String(!m.hidden))}
 function menuNavAcao(acao){const required=acao==='failure'?'rotaIntegrada.delivery_attempt':(['waze','google_maps'].includes(acao)?'rotaIntegrada.navigate':acao==='reorder'?'rotaIntegrada.reorder':null);if(required&&!permissionCodes.has(required)){alert('Ação não autorizada: '+required);return}if(!interacaoParado())return;document.getElementById('navMenu').hidden=true;document.getElementById('navMenuToggle').setAttribute('aria-expanded','false');if(acao==='failure'){const b=document.getElementById('gdTripFailure');if(b)b.click();else alert('O registro de tentativa sem entrega está disponível nas paradas de manifesto.')}else if(acao==='waze'||acao==='google_maps')abrirNavegadorExterno(acao);else if(acao==='deliveries')fecharRota();else if(acao==='fullscreen')telaNav(false);else if(acao==='reorder'){const b=document.querySelector('[data-gd-driver-reorder]');if(b)b.click();else alert('Alteração de sequência disponível somente para viagens de manifesto.')}}
 function consultarObservacoesNav(){if(!interacaoParado())return;const n=document.getElementById('gdTripRouteNotes');const text=(n?.innerText||'').trim();alert(text||'Não há observações operacionais adicionais registradas para esta rota.')}
@@ -791,6 +792,7 @@ async function pulsoGpsPiloto(ctx){
  ctx.lastFixRequest=now;ctx.requestInFlight=true;
  try{navigator.geolocation.getCurrentPosition(p=>{
   ctx.requestInFlight=false;if(!gpsPilotoAtual(ctx))return;
+  if(window.GlobalDriverArrival)observarChegadaPiloto(p);
   ctx.policy.offer(p,Date.now());void enviarGpsPiloto(ctx);
  },e=>{ctx.requestInFlight=false;if(e?.code===1)ctx.permissionDenied=true},{enableHighAccuracy:true,maximumAge:0,timeout:8000})}
  catch(e){ctx.requestInFlight=false;console.warn('GPS piloto:',e.message)}
@@ -800,7 +802,40 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 async function atualizarMonitor(){if(!temAcessoTela('monitoramento')||document.getElementById('monitoramento').classList.contains('hidden'))return;const {data,error}=await sb.functions.invoke('global-manifestos',{body:{action:'legacy-route-monitor'}});if(error||data?.error){document.getElementById('monResumo').textContent='Falha ao atualizar monitoramento';return}if(document.getElementById('monitoramento').classList.contains('hidden'))return;const positions=data?.positions||[];monRows=(data?.deliveries||[]).map(e=>({...e,pos:positions.find(p=>p.entrega_id===e.id)}));const ativo=e=>e.pos&&Date.now()-Date.parse(e.pos.atualizado_em)<90000;document.getElementById('monResumo').textContent=monRows.length+' abertas • '+monRows.filter(ativo).length+' com GPS recente';document.getElementById('monLista').innerHTML=monRows.map(e=>'<button class="btn darkbtn" style="text-align:left" onclick="selecionarMonitor(\''+esc(e.id)+'\')">NF '+esc(e.numero_nf)+' — '+esc(nomeDestinatario(e.destinatario))+' | '+esc(e.motorista_nome)+' | '+(ativo(e)?'GPS recente':e.pos?'Sem atualização':'Aguardando GPS')+'</button>').join('')||'Nenhuma rota aberta';if(monId&&!monRows.some(e=>e.id===monId))monId=null;if(!monId&&monRows.length)monId=monRows[0].id;desenharMonitor()}
 function selecionarMonitor(id){monId=id;desenharMonitor()}
 function desenharMonitor(){const e=monRows.find(x=>x.id===monId),p=e?.pos;const d=document.getElementById('monDetalhe');if(!window.L){d.textContent='Mapa indisponível';return}if(!monMap){monMap=L.map('monMapa').setView([-23.45,-46.6],9);L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(monMap);monLayer=L.layerGroup().addTo(monMap)}monLayer.clearLayers();monMap.invalidateSize();if(!p){d.textContent=e?'NF '+e.numero_nf+' — aguardando localização do motorista':'Nenhuma rota selecionada';return}d.textContent='NF '+e.numero_nf+' • Último GPS: '+new Date(p.atualizado_em).toLocaleString('pt-BR')+(p.restante_km!=null?' • '+Number(p.restante_km).toFixed(1)+' km restantes':'')+(p.chegada?' • Chegada estimada (jornada simulada): '+new Date(p.chegada).toLocaleString('pt-BR'):'');const pos=[p.latitude,p.longitude];L.circleMarker(pos,{radius:10,color:'#1769ff',fillOpacity:1}).addTo(monLayer).bindPopup('Última posição do motorista');if(p.destino_lat!=null&&p.destino_lng!=null){const dest=[p.destino_lat,p.destino_lng];L.marker(dest).addTo(monLayer).bindPopup('Destino');monMap.fitBounds([pos,dest],{padding:[30,30],maxZoom:15})}else monMap.setView(pos,15)}
-function pararGPS(){encerrarGpsPiloto();monUltimo=0;monMetrics=null;navToken++;navOcupado=false;navAtiva=false;navVoz=false;navDados=null;navPos=null;navDestino=null;navSpeedKmh=null;navGpsAt=null;navFalado='';if(window.speechSynthesis)speechSynthesis.cancel();telaNav(false);navTexto('navAtivar','Retomar navegação');navTexto('navVoz','Ativar avisos por voz');navTexto('navInstrucao','Aguardando GPS e trajeto');navTexto('navTurnDistance','—');navTexto('navStreet','Aguardando nome da via');definirMetrica('navEta','—');definirMetrica('navTime','—');definirMetrica('navRemaining','—');if(gpsWatch!==null&&navigator.geolocation){navigator.geolocation.clearWatch(gpsWatch);gpsWatch=null}}
+// Arrival suggestion is advisory and never triggers confirmation, writes or navigation changes.
+let navDestinoPrecisao=null, chegadaPiloto=null, chegadaPilotoTimer=null, chegadaPilotoVisivel=false;
+function mostrarChegadaPiloto(detected){
+ if(chegadaPilotoVisivel===detected)return;
+ chegadaPilotoVisivel=detected;
+ const hint=document.getElementById('gdArrivalPilotHint'),button=document.getElementById('gdArrivedButton');
+ if(hint)hint.classList.toggle('hidden',!detected);
+ if(button)button.textContent=detected?'CONFIRMAR CHEGADA':'CHEGUEI AO DESTINO';
+ if(mapaLeaflet)requestAnimationFrame(()=>mapaLeaflet?.invalidateSize());
+}
+function limparChegadaPiloto(){
+ clearTimeout(chegadaPilotoTimer);chegadaPilotoTimer=null;chegadaPiloto=null;mostrarChegadaPiloto(false);
+}
+function chegadaPilotoPermitida(){
+ return !!(window.GlobalDriverArrival&&gpsPilotoAutorizado()&&navAtiva&&document.visibilityState!=='hidden'&&navDestino&&navDestinoPrecisao==='ROOFTOP'&&rotaAtual?.motorista_id===perfil.user_id&&permissionCodes.has('rotaIntegrada.complete')&&podeAbrirBaixa(rotaAtual));
+}
+function observarChegadaPiloto(p){
+ if(!window.GlobalDriverArrival)return;
+ try{
+  if(!chegadaPilotoPermitida()){if(chegadaPiloto)limparChegadaPiloto();return}
+  if(!chegadaPiloto||chegadaPiloto.token!==navToken||chegadaPiloto.routeId!==rotaAtual.id||chegadaPiloto.userId!==perfil.user_id){
+   limparChegadaPiloto();
+   chegadaPiloto={token:navToken,routeId:rotaAtual.id,userId:perfil.user_id,detector:window.GlobalDriverArrival.createDetector(navDestino,navDestinoPrecisao)};
+  }
+  const ctx=chegadaPiloto,detected=ctx.detector.observe(p,Date.now());
+  mostrarChegadaPiloto(detected);
+  clearTimeout(chegadaPilotoTimer);chegadaPilotoTimer=null;
+  if(detected)chegadaPilotoTimer=setTimeout(()=>{
+   if(chegadaPiloto===ctx)mostrarChegadaPiloto(false);
+  },Math.max(0,ctx.detector.expiresAt()-Date.now()+1));
+ }catch(e){limparChegadaPiloto();console.warn('Sugestão de chegada indisponível:',e.message)}
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&chegadaPiloto)limparChegadaPiloto()});
+function pararGPS(){encerrarGpsPiloto();limparChegadaPiloto();navDestinoPrecisao=null;monUltimo=0;monMetrics=null;navToken++;navOcupado=false;navAtiva=false;navVoz=false;navDados=null;navPos=null;navDestino=null;navSpeedKmh=null;navGpsAt=null;navFalado='';if(window.speechSynthesis)speechSynthesis.cancel();telaNav(false);navTexto('navAtivar','Retomar navegação');navTexto('navVoz','Ativar avisos por voz');navTexto('navInstrucao','Aguardando GPS e trajeto');navTexto('navTurnDistance','—');navTexto('navStreet','Aguardando nome da via');definirMetrica('navEta','—');definirMetrica('navTime','—');definirMetrica('navRemaining','—');if(gpsWatch!==null&&navigator.geolocation){navigator.geolocation.clearWatch(gpsWatch);gpsWatch=null}}
 function fecharRota(){pararGPS();rotaAtual=null;show('entregas')}
 async function baixarEntregaDaRota(){
  if(!permissionCodes.has('rotaIntegrada.complete')||!podeAbrirBaixa(rotaAtual)){alert('Entrega indisponível ou permissão para concluir a parada e anexar evidências não concedida.');return false;}
@@ -849,7 +884,7 @@ async function abrirRotaEntrega(id){
    mensagemRota('Não foi possível calcular a rota: '+(detalhe||'falha na localização do destino')+'.');navTexto('navStreet','Destino não localizado. Confirme a chegada quando estiver no endereço.');
    return;
   }
-  navDestino=destino;
+  navDestino=destino;navDestinoPrecisao=geo.precisao;
   if(geo.precisao==='APPROXIMATE'||geo.precisao==='GEOMETRIC_CENTER')mensagemRota('Localização aproximada: confirme o endereço antes de viajar.');
   marcadorDestino=L.marker(destino).addTo(mapaLeaflet).bindPopup('Destino: '+(nomeDestinatario(x.destinatario)||'Entrega'));
   mapaLeaflet.setView(destino,14);
@@ -857,6 +892,7 @@ async function abrirRotaEntrega(id){
   if(!navigator.geolocation){mensagemRota('GPS indisponível. Use a navegação externa.');navTexto('navStreet','GPS indisponível. Confirme a chegada no endereço.');return}
   gpsWatch=navigator.geolocation.watchPosition(p=>{
    if(!rotaAtual||rotaAtual.id!==idAtual||token!==navToken)return;
+   if(window.GlobalDriverArrival)observarChegadaPiloto(p);
    const origem=pontoCoordenadoValido(p.coords.latitude,p.coords.longitude);if(!origem){navGpsAt=null;navSpeedKmh=null;mensagemRota('Coordenadas GPS inválidas. A última posição válida foi mantida; aguardando nova leitura.');return}navGpsAt=p.timestamp;navSpeedKmh=Number.isFinite(p.coords.speed)?p.coords.speed*3.6:null;
    navPos=origem;atualizarSetaDirecional(origem,p.coords.heading);const desvio=atualizarNav(origem);transmitirMonitor(p);const now=Date.now();
    if(navOcupado|| (rotaUltimoCalculo&&now-rotaUltimoCalculo<30000)|| (navDados&&!(desvio>100)&&now-rotaUltimoCalculo<120000))return;navOcupado=true;
@@ -865,7 +901,7 @@ async function abrirRotaEntrega(id){
     .then(r=>{if(!r.ok)throw Error('Rota indisponível');return r.json()})
     .then(j=>{if(!rotaAtual||rotaAtual.id!==idAtual||token!==navToken)return;if(!j.routes?.length)throw Error('Sem rota');const rt=j.routes[0];if(linhaRota)mapaLeaflet.removeLayer(linhaRota);linhaRota=L.geoJSON(rt.geometry,{style:{color:'#1769ff',weight:6,opacity:.95}}).addTo(mapaLeaflet);navDados=rt;if(!navAtiva)mapaLeaflet.fitBounds(linhaRota.getBounds(),{padding:[25,25]});atualizarNav(navPos||origem);atualizarSetaDirecional(navPos||origem,navSpeedKmh===null?undefined:p.coords?.heading);mensagemRota('GPS ativo. Estimativas de rota sem trânsito em tempo real; siga a sinalização.')})
     .catch(()=>{if(token===navToken)mensagemRota('Não foi possível atualizar o trajeto. Use Google Maps para navegação.')}).finally(()=>{if(token===navToken)navOcupado=false});
-  },e=>{if(token!==navToken)return;if(e?.code===1&&gpsPilotoCtx)gpsPilotoCtx.permissionDenied=true;navGpsAt=null;navSpeedKmh=null;mensagemRota('GPS não disponível: '+e.message+'. Você pode abrir o Google Maps.');navTexto('navStreet','GPS indisponível. Confirme a chegada no endereço.');},{enableHighAccuracy:true,maximumAge:10000,timeout:20000});
+  },e=>{if(token!==navToken)return;if(chegadaPiloto)limparChegadaPiloto();if(e?.code===1&&gpsPilotoCtx)gpsPilotoCtx.permissionDenied=true;navGpsAt=null;navSpeedKmh=null;mensagemRota('GPS não disponível: '+e.message+'. Você pode abrir o Google Maps.');navTexto('navStreet','GPS indisponível. Confirme a chegada no endereço.');},{enableHighAccuracy:true,maximumAge:10000,timeout:20000});
   iniciarGpsPiloto();
  }catch(e){if(token===navToken){mensagemRota('Não foi possível localizar o destino no mapa integrado. '+e.message+'. Use Google Maps.');navTexto('navStreet','Mapa indisponível. Confirme a chegada no endereço.');}}
 }
