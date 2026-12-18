@@ -289,7 +289,7 @@ const SB_URL='https://gdlgceoliupjinkgunxe.supabase.co', SB_KEY='sb_publishable_
 const sb=supabase.createClient(SB_URL,SB_KEY);
 
 const fotoComprovante=document.getElementById("fotoComprovante");
-let perfil=null, coords=null, entregasCache=[], entregaEmBaixa=null, chegadaEmBaixa=null, motoristasCache=[], permissionCodes=new Set(), permissionCatalog=[], permissionCatalogAdmin=[], userAccessRows=new Map(), accessModalTarget=null, accessReturnFocus=null, accountStatusTimer=null, accountStatusCheck=false;
+let perfil=null, coords=null, entregasCache=[], dashboardRecentCache=[], dashboardLoadId=0, entregaEmBaixa=null, chegadaEmBaixa=null, motoristasCache=[], permissionCodes=new Set(), permissionCatalog=[], permissionCatalogAdmin=[], userAccessRows=new Map(), accessModalTarget=null, accessReturnFocus=null, accountStatusTimer=null, accountStatusCheck=false;
 let accountStatusListenerInstalled=false;
 const DRIVER_OPERATIONAL_DEFAULTS=['entregas.view','entregas.complete','entregas.upload_proof','entregas.view_proof','rotaIntegrada.view','rotaIntegrada.start','rotaIntegrada.pause','rotaIntegrada.complete','rotaIntegrada.reorder','rotaIntegrada.navigate','rotaIntegrada.delivery_attempt','rotaIntegrada.send_message','rotaIntegrada.read_messages','rotaIntegrada.track','rotaIntegrada.receive_notifications'];
 const MATRIX_SCREEN_PERMISSION_CODES=new Set(['dashboard.view','motoristas.view','nova.view','nova.create','nova.geocode','nova.import_pdf','entregas.view','entregas.complete','entregas.upload_proof','entregas.view_proof','manifestos.view','manifestos.create','manifestos.edit','manifestos.import_pdf','manifestos.release','gdMonitor.view','gdMonitor.view_gps','gdMonitor.view_history','gdMonitor.send_message','gdMonitor.read_messages','monitoramento.view','monitoramento.view_gps','monitoramento.view_history','config.view']);
@@ -308,7 +308,7 @@ async function loadPermissionCatalog(){const {data,error}=await sb.from('global_
 async function loadAdminPermissionCatalog(){let result=await sb.from('global_driver_permission_catalog').select('permission_code,screen_code,screen_label,action_code,action_label,enabled,screen_matrix_managed').order('sort_order');if(result.error){const fallback=await sb.from('global_driver_permission_catalog').select('permission_code,screen_code,screen_label,action_code,action_label,enabled').order('sort_order');if(fallback.error)throw fallback.error;permissionCatalogAdmin=(fallback.data||[]).map(x=>({...x,screen_matrix_managed:MATRIX_SCREEN_PERMISSION_CODES.has(x.permission_code)}));return}permissionCatalogAdmin=result.data||[]}
 
 function stopAccountStatusGuard(){if(accountStatusTimer){clearInterval(accountStatusTimer);accountStatusTimer=null}}
-async function forceSignOutInactiveAccount(){stopAccountStatusGuard();try{pararGPS()}catch{}try{clearInterval(monTimer)}catch{}permissionCodes.clear();perfil=null;entregasCache=[];document.getElementById('listaEntregas').replaceChildren();document.getElementById('recentes').replaceChildren();document.getElementById('monLista').replaceChildren();document.getElementById('app').classList.add('hidden');document.getElementById('login').classList.remove('hidden');document.body.classList.remove('driver-mode');loginStatus.textContent='Sua conta foi inativada. Entre em contato com o administrador.';try{const {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'})}catch{try{await sb.auth.signOut({scope:'local'})}catch{}}}
+async function forceSignOutInactiveAccount(){stopAccountStatusGuard();try{pararGPS()}catch{}try{clearInterval(monTimer)}catch{}permissionCodes.clear();perfil=null;entregasCache=[];dashboardRecentCache=[];dashboardLoadId++;document.getElementById('listaEntregas').replaceChildren();document.getElementById('recentes').replaceChildren();document.getElementById('monLista').replaceChildren();document.getElementById('app').classList.add('hidden');document.getElementById('login').classList.remove('hidden');document.body.classList.remove('driver-mode');loginStatus.textContent='Sua conta foi inativada. Entre em contato com o administrador.';try{const {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'})}catch{try{await sb.auth.signOut({scope:'local'})}catch{}}}
 async function checkCurrentAccountStatus(){if(!perfil||accountStatusCheck)return true;accountStatusCheck=true;try{const {data,error}=await sb.from('global_entrega_usuarios').select('ativo').eq('user_id',perfil.user_id).maybeSingle();if(error)return true;if(!data||data.ativo!==true){await forceSignOutInactiveAccount();return false}return true}finally{accountStatusCheck=false}}
 function startAccountStatusGuard(){stopAccountStatusGuard();void checkCurrentAccountStatus();accountStatusTimer=setInterval(()=>void checkCurrentAccountStatus(),15000);if(!accountStatusListenerInstalled){document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void checkCurrentAccountStatus()});accountStatusListenerInstalled=true}}
 
@@ -360,7 +360,6 @@ async function carregarUsuarios(){
  listaUsuarios.innerHTML=(data||[]).map(x=>`<tr data-user-id="${esc(x.user_id)}"><td>${esc(x.nome||'')}</td><td>${esc(x.email||'')}</td><td>${esc(x.perfil)}</td><td><span class="badge ${x.ativo?'ok':'off'} table-status">${x.ativo?'Ativo':'Inativo'}</span></td><td><button type="button" class="btn ghost" data-edit-user-access="${esc(x.user_id)}">Editar acessos</button></td><td><button type="button" class="btn ${x.ativo?'danger':'orange'}" data-toggle-user-status="${esc(x.user_id)}" data-next-active="${x.ativo?'false':'true'}" ${x.perfil==='admin'||x.user_id===perfil?.user_id?'disabled title="Conta administrativa ou sessão atual protegida"':''}>${x.ativo?'Inativar':'Ativar'}</button></td></tr>`).join('');
  if(!listaUsuarios.dataset.accessHandler){listaUsuarios.dataset.accessHandler='1';listaUsuarios.addEventListener('click',async event=>{const edit=event.target.closest('[data-edit-user-access]'),toggle=event.target.closest('[data-toggle-user-status]');if(edit){const target=userAccessRows.get(edit.dataset.editUserAccess);if(target)openUserAccess(target);return}if(toggle){await setUserStatus(toggle.dataset.toggleUserStatus,toggle.dataset.nextActive==='true',toggle);return}})}
  } else {permissionCatalogAdmin=[];userAccessRows=new Map();listaUsuarios.innerHTML=(data||[]).map(x=>`<tr><td>${esc(x.nome||'')}</td><td>—</td><td>${esc(x.perfil||'')}</td><td><span class="badge ${x.ativo?'ok':'off'} table-status">${x.ativo?'Ativo':'Inativo'}</span></td><td>Visualização limitada</td><td>Sem gestão</td></tr>`).join('')}
- const k=document.getElementById('kMot');if(k)k.textContent=(data||[]).filter(x=>x.perfil==='motorista'&&x.ativo).length;
 }
 function openUserAccess(target){accessModalTarget=target;accessReturnFocus=document.activeElement;userAccessTitle.textContent='Editar acessos';userAccessDescription.textContent=`${target.nome||target.email||'Usuário'} · ${target.perfil}`;userAccessStatus.textContent='';const choices=document.getElementById('userAccessChoices'),note=document.getElementById('userAccessModeNote'),save=document.getElementById('saveUserAccess');const editable=target.perfil!=='admin'&&target.perfil!=='motorista';if(target.perfil==='admin')note.textContent='Acesso completo automático do administrador. A matriz não é editável.';else if(target.perfil==='motorista')note.textContent='Acessos operacionais automáticos. A conta permanece limitada às próprias viagens e entregas; não há seleção manual.';else note.textContent='Selecione somente as telas que este usuário poderá acessar. Configurações permanece exclusiva do administrador.';renderScreenChoices(choices,screenChoicesFromPermissions(target.permission_codes||[]));choices.classList.toggle('hidden',!editable);save.classList.toggle('hidden',!editable);userAccessModal.classList.remove('hidden');if(editable)setTimeout(()=>choices.querySelector('input')?.focus(),0);else document.querySelector('[data-close-user-access]')?.focus()}
 function closeUserAccess(){userAccessModal.classList.add('hidden');accessModalTarget=null;userAccessStatus.textContent='';accessReturnFocus?.focus?.()}
@@ -572,41 +571,55 @@ async function salvarEntrega(){
  }catch(e){saveStatus.textContent='Erro: '+e.message}finally{salvarBtn.disabled=false}
 }
 async function carregarDashboard(){
- const notice=document.getElementById('dashboardScopeNotice'),hasDeliveryAccess=permissionCodes.has('entregas.view'),isAdmin=perfil?.perfil==='admin';
+ if(!temAcessoTela('dashboard'))return;
+ const requestId=++dashboardLoadId, userId=perfil?.user_id, notice=document.getElementById('dashboardScopeNotice');
+ const current=()=>requestId===dashboardLoadId&&perfil?.user_id===userId&&temAcessoTela('dashboard');
  const setMetric=(id,value)=>{const el=document.getElementById(id);if(el)el.textContent=value};
- if(!isAdmin){notice.hidden=false;notice.textContent=hasDeliveryAccess?'O Dashboard exibe as entregas autorizadas pela matriz de permissões; motoristas consultam somente suas próprias entregas.':'Dashboard liberado, mas a permissão Entregas não foi concedida; nenhum registro de entrega será consultado.';for(const id of ['kEnt','kHoje','kGps'])setMetric(id,'—');}
- else{notice.hidden=true;notice.textContent='';}
- if(!permissionCodes.has('motoristas.view'))setMetric('kMot','—');else await carregarUsuarios();
- if(!hasDeliveryAccess){setMetric('kEnt','—');setMetric('kHoje','—');setMetric('kGps','—');document.getElementById('recentes').innerHTML='<tr><td colspan="6">A permissão Entregas não foi concedida. Nenhum registro foi consultado.</td></tr>';return;}
- await carregarEntregas();
+ const recent=document.getElementById('recentes');
+ dashboardRecentCache=[];notice.hidden=true;notice.textContent='';
+ for(const id of ['kEnt','kMot','kHoje','kGps'])setMetric(id,'—');
+ recent.innerHTML='<tr><td colspan="6">Carregando entregas recentes...</td></tr>';
+ try{
+  const {data,error}=await sb.functions.invoke('global-dashboard',{body:{}});
+  if(!current())return;
+  if(error||!data||data.error||!Array.isArray(data.recentes)||!['entregas','motoristas','comprovantes_hoje','com_gps'].every(key=>Number.isInteger(data[key])&&data[key]>=0))throw Error('Dashboard indisponível');
+  dashboardRecentCache=data.recentes;
+  setMetric('kEnt',data.entregas);setMetric('kMot',data.motoristas);setMetric('kHoje',data.comprovantes_hoje);setMetric('kGps',data.com_gps);
+  recent.innerHTML=dashboardRecentCache.map(dashboardRow).join('')||'<tr><td colspan="6">Nenhuma entrega encontrada.</td></tr>';
+ }catch{
+  if(!current())return;
+  notice.hidden=false;notice.textContent='Não foi possível carregar o Dashboard. Tente acessar a tela novamente.';
+  recent.innerHTML='<tr><td colspan="6">Dados indisponíveis no momento.</td></tr>';
+ }
+}
+function dashboardRow(x){
+ const proof=perfil?.perfil==='admin'?proofButton(x):(x.status==='entregue'||x.confirmado?'Comprovante registrado':'Aguardando baixa');
+ return `<tr><td>${esc(x.numero_nf)}</td><td>${esc(nomeDestinatario(x.destinatario))}</td><td>${esc(x.motorista_nome||'')}</td><td>${esc(String(x.entregue_em||x.created_at||'').slice(0,10))}</td><td>${statusAcao(x)}</td><td>${proof}</td></tr>`;
+}
+function findDeliveryForProof(id){
+ const caches=document.getElementById('dashboard')?.classList.contains('hidden')?[entregasCache,dashboardRecentCache]:[dashboardRecentCache,entregasCache];
+ return caches[0].find(e=>String(e.id)===String(id))||caches[1].find(e=>String(e.id)===String(id));
 }
 async function carregarEntregas(){
+ if(!permissionCodes.has('entregas.view'))return;
  let q=sb.from('global_entregas').select('*').order('created_at',{ascending:false});
  if(perfil?.perfil==='motorista')q=q.eq('motorista_id',perfil.user_id);
  const {data,error}=await q;
- if(error){console.error(error);document.getElementById('listaEntregas').innerHTML='<tr><td colspan="7">Erro ao carregar: '+esc(error.message)+'</td></tr>';if(permissionCodes.has('dashboard.view')&&permissionCodes.has('entregas.view')){const notice=document.getElementById('dashboardScopeNotice');if(notice&&!notice.hidden)notice.textContent='Não foi possível carregar as entregas dentro do escopo autorizado para sua conta.';document.getElementById('recentes').innerHTML='<tr><td colspan="6">Não foi possível carregar os dados do Dashboard.</td></tr>';}return;}
+ if(error){console.error(error);document.getElementById('listaEntregas').innerHTML='<tr><td colspan="7">Erro ao carregar: '+esc(error.message)+'</td></tr>';return;}
  entregasCache=data||[];renderEntregas();
- if(permissionCodes.has('dashboard.view')&&permissionCodes.has('entregas.view')){
-  kEnt.textContent=entregasCache.length;
-  const hoje=new Date().toISOString().slice(0,10);
-  kHoje.textContent=entregasCache.filter(x=>String(x.entregue_em||'').slice(0,10)===hoje).length;
-  kGps.textContent=entregasCache.filter(x=>x.latitude!=null).length;
-  const rows=entregasCache.slice(0,8).map(row).join('');
-  const emptyMessage=perfil?.perfil==='motorista'?'Nenhuma entrega está disponível para este motorista.':'Nenhuma entrega encontrada no escopo autorizado.';
-  document.getElementById('recentes').innerHTML=rows||`<tr><td colspan="6">${emptyMessage}</td></tr>`;
- }
 }
 function proofButton(x){if(!(x.status==='entregue'||x.confirmado))return 'Aguardando baixa';if(!permissionCodes.has('entregas.view_proof'))return 'Evidência indisponível';return `<button type="button" class="comprov-btn" onclick="abrirComprovante('${esc(x.id)}')">Ver evidências</button>${perfil?.perfil==='admin'&&permissionCodes.has('entregas.export')&&x.foto_comprovante_path?` <button type="button" class="comprov-btn" style="background:#f58220;color:white;margin-top:5px" onclick="baixarComprovante('${esc(x.id)}')">Baixar comprovante</button>`:''}${perfil?.perfil==='admin'&&permissionCodes.has('entregas.delete')?` <button type="button" class="comprov-btn" style="background:#991b1b;color:white;margin-top:5px" onclick="limparBaixa('${esc(x.id)}')">Limpar baixa</button>`:''}`}
 async function limparBaixa(id){
  if(perfil?.perfil!=='admin'||!permissionCodes.has('entregas.delete'))return;
- const x=entregasCache.find(e=>String(e.id)===String(id));if(!x)return;
+ const x=findDeliveryForProof(id);if(!x)return;
  const ok=prompt('ATENÇÃO: esta ação apagará definitivamente a foto do local, o comprovante, eventual assinatura histórica, recebedor, data/hora e GPS da NF '+x.numero_nf+'. A nota e o motorista serão mantidos.\n\nDigite LIMPAR para confirmar:');
  if(ok!=='LIMPAR')return;
  try{
   const {data,error}=await sb.functions.invoke('global-limpar-baixa',{body:{entrega_id:id,confirmacao:'LIMPAR'}});
   if(error||!data?.ok)throw Error(data?.error||error?.message||'Falha ao limpar');
   fecharComprovante();
-  await carregarEntregas();
+  entregasCache=entregasCache.filter(e=>String(e.id)!==String(id));dashboardRecentCache=dashboardRecentCache.filter(e=>String(e.id)!==String(id));
+  if(!document.getElementById('dashboard')?.classList.contains('hidden'))await carregarDashboard();else await carregarEntregas();
   alert('Baixa da NF '+x.numero_nf+' limpa. Entrega voltou para Pendente.'+(data.aviso?'\n'+data.aviso:''));
  }catch(e){alert('Não foi possível limpar a baixa: '+e.message)}
 }
@@ -749,14 +762,14 @@ async function carregarEvidencia(boxId,downloadId,path,label,alt,x){
 }
 async function baixarComprovante(id){
  if(perfil?.perfil!=='admin'||!permissionCodes.has('entregas.view_proof')||!permissionCodes.has('entregas.export'))return;
- const x=entregasCache.find(e=>String(e.id)===String(id));if(!x?.foto_comprovante_path){alert('Foto do comprovante não registrada.');return}
+ const x=findDeliveryForProof(id);if(!x?.foto_comprovante_path){alert('Foto do comprovante não registrada.');return}
  const filename=evidenceFilename('comprovante',x,x.foto_comprovante_path),url=await signedDownloadUrl(x.foto_comprovante_path,filename);
  if(!url){alert('Não foi possível gerar o download do comprovante.');return}
  window.location.assign(url);
 }
 async function abrirComprovante(id){
  if(!permissionCodes.has('entregas.view_proof')){alert('Acesso aos comprovantes não autorizado.');return}
- const x=entregasCache.find(e=>String(e.id)===String(id));if(!x)return;
+ const x=findDeliveryForProof(id);if(!x)return;
  const modal=document.getElementById('proofModal'),info=document.getElementById('proofInfo');
  info.innerHTML=`<div><small>NF</small><b>${esc(x.numero_nf||'-')}</b></div><div><small>Motorista</small><b>${esc(x.motorista_nome||'-')}</b></div><div><small>Recebedor</small><b>${esc(x.recebedor_nome||'-')}</b></div><div><small>Destinatário</small><b>${esc(nomeDestinatario(x.destinatario)||'-')}</b></div><div><small>Data/Hora</small><b>${esc(x.entregue_em?new Date(x.entregue_em).toLocaleString('pt-BR'):'-')}</b></div><div><small>Local</small><b>${esc([x.cidade,x.uf].filter(Boolean).join(' / ')||'-')}</b></div>`;
  modal.classList.remove('hidden');document.body.classList.add('proof-open');
