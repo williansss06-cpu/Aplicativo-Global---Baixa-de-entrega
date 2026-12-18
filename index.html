@@ -221,7 +221,7 @@ body.nav-screen{overflow:hidden!important}
  <div class="panel"><h2>Usuários cadastrados</h2><div style="overflow:auto"><table><thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Status</th><th>Editar acessos</th><th>Ativar/Inativar</th></tr></thead><tbody id="listaUsuarios"></tbody></table></div></div>
 </section>
 
-<section id="nova" class="page hidden"><div id="driverWizard" class="driver-only"><div id="driverProgress"></div><div id="driverProgressBar" aria-hidden="true"></div><h1 id="driverTitle"></h1><p id="driverHint"></p><p id="driverDraftStatus" class="status hidden" role="status" aria-live="polite"></p></div>
+<section id="nova" class="page hidden"><div id="driverWizard" class="driver-only"><div id="driverProgress"></div><div id="driverProgressBar" aria-hidden="true"></div><h1 id="driverTitle"></h1><p id="driverHint"></p><p id="driverDraftStatus" class="status hidden" role="status" aria-live="polite"></p><div id="driverOutboxProofNotice" class="status hidden" role="status" aria-live="polite"><p data-outbox-text></p><button type="button" class="btn ghost full" data-outbox-retry onclick="retryPilotProof()">Tentar enviar agora</button></div></div>
  <h1>Nova Entrega</h1><div class="sub">Comprovante digital de recebimento</div>
  <div class="panel"><h2>1. Nota Fiscal</h2><div id="programacaoMotorista" class="hidden"><label>Motorista responsável *</label><select id="motoristaSelecionado"><option value="">Selecione o motorista</option></select><div class="status">A entrega será disponibilizada automaticamente ao motorista selecionado.</div></div>
   <label>PDF da Nota Fiscal *</label><div class="upload"><input id="pdf" type="file" accept="application/pdf,.pdf"><small id="pdfNome">Selecione o DANFE em PDF.</small></div>
@@ -257,7 +257,7 @@ body.nav-screen{overflow:hidden!important}
   <div id="gdTripRouteNotes" class="gd-hidden" aria-hidden="true"></div>
  </div>
 </section>
-<section id="entregas" class="page hidden"><div id="driverHome" class="driver-only"></div>
+<section id="entregas" class="page hidden"><div id="driverOutboxHomeNotice" class="status hidden" role="status" aria-live="polite"><p data-outbox-text></p><button type="button" class="btn ghost full" data-outbox-retry onclick="retryPilotProof()">Tentar enviar agora</button></div><div id="driverHome" class="driver-only"></div>
  <h1>Entregas</h1><div class="sub">Histórico de comprovantes</div>
  <div class="panel"><input id="busca" placeholder="Buscar por NF ou destinatário..." oninput="renderEntregas()"><div style="overflow:auto;margin-top:12px"><table><thead><tr><th>NF</th><th>Destinatário</th><th>Recebedor</th><th>Motorista</th><th>Data/Hora</th><th>Status / Ação</th><th>Comprovante</th></tr></thead><tbody id="listaEntregas"></tbody></table></div></div>
 </section>
@@ -295,7 +295,8 @@ body.nav-screen{overflow:hidden!important}
  </div>
 </div>
 
-<script src="global-driver-proof-drafts.js?v=pilot-20261218-1"></script>
+<script src="global-driver-proof-drafts.js?v=pilot-20261218-2"></script>
+<script src="global-driver-proof-outbox.js?v=pilot-20261218-2"></script>
 <script>
 const SB_URL='https://gdlgceoliupjinkgunxe.supabase.co', SB_KEY='sb_publishable_CG8-Cflr7Wk0QyMJJyKwdw_GmYQ3FFn';
 const sb=supabase.createClient(SB_URL,SB_KEY);
@@ -320,7 +321,7 @@ async function loadPermissionCatalog(){const {data,error}=await sb.from('global_
 async function loadAdminPermissionCatalog(){let result=await sb.from('global_driver_permission_catalog').select('permission_code,screen_code,screen_label,action_code,action_label,enabled,screen_matrix_managed').order('sort_order');if(result.error){const fallback=await sb.from('global_driver_permission_catalog').select('permission_code,screen_code,screen_label,action_code,action_label,enabled').order('sort_order');if(fallback.error)throw fallback.error;permissionCatalogAdmin=(fallback.data||[]).map(x=>({...x,screen_matrix_managed:MATRIX_SCREEN_PERMISSION_CODES.has(x.permission_code)}));return}permissionCatalogAdmin=result.data||[]}
 
 function stopAccountStatusGuard(){if(accountStatusTimer){clearInterval(accountStatusTimer);accountStatusTimer=null}}
-async function forceSignOutInactiveAccount(){const draftProfile=perfil;stopAccountStatusGuard();try{pararGPS()}catch{}try{clearInterval(monTimer)}catch{}permissionCodes.clear();perfil=null;entregasCache=[];dashboardRecentCache=[];dashboardLoadId++;proofRequestId++;document.getElementById('listaEntregas').replaceChildren();document.getElementById('recentes').replaceChildren();document.getElementById('monLista').replaceChildren();document.getElementById('app').classList.add('hidden');document.getElementById('login').classList.remove('hidden');document.body.classList.remove('driver-mode');loginStatus.textContent='Sua conta foi inativada. Entre em contato com o administrador.';await window.GlobalProofDrafts?.logout(draftProfile);try{const {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'})}catch{try{await sb.auth.signOut({scope:'local'})}catch{}}}
+async function forceSignOutInactiveAccount(){stopPilotOutbox();const draftProfile=perfil;stopAccountStatusGuard();try{pararGPS()}catch{}try{clearInterval(monTimer)}catch{}permissionCodes.clear();perfil=null;entregasCache=[];dashboardRecentCache=[];dashboardLoadId++;proofRequestId++;document.getElementById('listaEntregas').replaceChildren();document.getElementById('recentes').replaceChildren();document.getElementById('monLista').replaceChildren();document.getElementById('app').classList.add('hidden');document.getElementById('login').classList.remove('hidden');document.body.classList.remove('driver-mode');loginStatus.textContent='Sua conta foi inativada. Entre em contato com o administrador.';await window.GlobalProofDrafts?.logout(draftProfile);try{const {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'})}catch{try{await sb.auth.signOut({scope:'local'})}catch{}}}
 async function checkCurrentAccountStatus(){if(!perfil||accountStatusCheck)return true;accountStatusCheck=true;try{const {data,error}=await sb.from('global_entrega_usuarios').select('ativo').eq('user_id',perfil.user_id).maybeSingle();if(error)return true;if(!data||data.ativo!==true){await forceSignOutInactiveAccount();return false}return true}finally{accountStatusCheck=false}}
 function startAccountStatusGuard(){stopAccountStatusGuard();void checkCurrentAccountStatus();accountStatusTimer=setInterval(()=>void checkCurrentAccountStatus(),15000);if(!accountStatusListenerInstalled){document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void checkCurrentAccountStatus()});accountStatusListenerInstalled=true}}
 
@@ -353,8 +354,9 @@ async function iniciar(user){
  else if(temAcessoTela('entregas')){show('entregas');await carregarEntregas()}
  else if(first)show(first);
  startAccountStatusGuard();
+ void iniciarPilotoEnvio();
 }
-async function sair(){stopAccountStatusGuard();try{pararGPS()}catch{}await window.GlobalProofDrafts?.logout(perfil);let {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'});location.reload()}
+async function sair(){stopPilotOutbox();stopAccountStatusGuard();try{pararGPS()}catch{}await window.GlobalProofDrafts?.logout(perfil);let {error}=await sb.auth.signOut({scope:'global'});if(error)await sb.auth.signOut({scope:'local'});location.reload()}
 function show(id,btn){if(id==='baixa'){if(!podeAbrirBaixa(entregaEmBaixa))return false;}else if(!temAcessoTela(id))return false;const page=document.getElementById(id==='baixa'?'nova':id);if(!page)return false;window.GlobalProofDrafts?.flush();clearInterval(monTimer);if(id==='monitoramento'){setTimeout(atualizarMonitor,100);monTimer=setInterval(atualizarMonitor,30000)}document.querySelectorAll('.page').forEach(x=>x.classList.add('hidden'));page.classList.remove('hidden');document.querySelectorAll('.navbtn').forEach(x=>x.classList.remove('active'));if(btn)btn.classList.add('active');if(id!=='rotaIntegrada'&&rotaAtual){pararGPS();rotaAtual=null}if(id==='dashboard')carregarDashboard();if(id==='entregas')carregarEntregas();if(id==='motoristas')carregarUsuarios();if(id==='nova'&&(perfil?.perfil==='admin'||!entregaEmBaixa))prepararNovaEntrega();return true;}
  async function carregarTudo(){await Promise.all([carregarEntregas(),carregarUsuarios()]);}
 function canCreateMotoristAccount(){return !!perfil&&perfil.ativo===true&&permissionCodes.has('motoristas.view')&&permissionCodes.has('motoristas.create')&&(perfil.perfil==='rastreamento'||(perfil.perfil==='admin'&&permissionCodes.has('motoristas.manage_permissions')))}
@@ -526,6 +528,7 @@ async function iniciarBaixa(id,arrivalNote=null){
  if(!podeAbrirBaixa(x)){alert('Entrega indisponível para este motorista.');return false;}
  if(String(entregaEmBaixa?.id)===String(id)&&!document.getElementById('nova').classList.contains('hidden'))return true;
  window.GlobalProofDrafts?.flush();
+ window.GlobalProofOutbox&&unlockPilotProof();
  const previous=entregaEmBaixa, previousArrival=chegadaEmBaixa;
  entregaEmBaixa=x;chegadaEmBaixa=arrivalNote;
  // A baixa usa o formulário existente, mas nunca concede acesso à tela administrativa Nova Entrega.
@@ -553,6 +556,7 @@ async function iniciarBaixa(id,arrivalNote=null){
    capture:()=>({name:recNome.value,sector:recFunc.value,notes:obs.value,localPhoto:foto.files[0]||null,proofPhoto:fotoComprovante.files[0]||null,coords:coords?{...coords}:null,arrivalNote:chegadaEmBaixa,day:data.value,time:hora.value,stage:driverStage}),
    restore:draft=>restorePilotProofDraft(draft)});}finally{if(pilotLink)form.inert=false;}
  }
+ if(window.GlobalProofOutbox?.has(id))lockPilotProof(id);
  return true;
 }
 function restorePilotProofDraft(draft){
@@ -597,6 +601,21 @@ async function salvarEntrega(){
   if(!recNome.value.trim())throw Error('Informe o nome do recebedor.');
   if(!foto.files[0]){driverStep(1);throw Error('Tire uma foto do local da entrega.');}if(!fotoComprovante.files[0]){driverStep(2);throw Error('Anexe uma foto do comprovante da entrega.');}
   if(!aceite.checked)throw Error('Confirme o recebimento da mercadoria.');
+  if(window.GlobalProofOutbox&&new URLSearchParams(location.search).get('piloto')==='global-driver-2'){
+   salvarBtn.disabled=true;
+   const delivery=entregaEmBaixa,userId=perfil.user_id;
+   const proofInput={name:recNome.value,sector:recFunc.value,notes:obs.value,arrivalNote:chegadaEmBaixa,coords:coords?{...coords}:null,localPhoto:foto.files[0],proofPhoto:fotoComprovante.files[0],confirmed:aceite.checked};
+   await iniciarPilotoEnvio();
+   if(perfil?.user_id!==userId||String(entregaEmBaixa?.id)!==String(delivery.id)||!podeAbrirBaixa(delivery))throw Error('Entrega alterada. Abra novamente a baixa.');
+   if(window.GlobalProofOutbox.enabled()){
+    saveStatus.textContent='Guardando comprovante no celular...';
+    const queued=await window.GlobalProofOutbox.enqueue(delivery,proofInput);
+    if(!queued)throw Error('Fila local indisponível. Seus dados continuam no formulário.');
+    if(String(entregaEmBaixa?.id)===String(delivery.id))lockPilotProof(delivery.id);
+    return;
+   }
+   if(navigator.onLine===false)throw Error('Sem conexão e fila local indisponível. Mantenha os dados na tela e tente quando a internet voltar.');
+  }
   salvarBtn.disabled=true;saveStatus.textContent='Salvando comprovante...';
   const id=entregaEmBaixa.id,base=`${perfil.user_id}/${id}`;
   let fotoPath=entregaEmBaixa.foto_path||null;
@@ -614,7 +633,7 @@ async function salvarEntrega(){
    try{continued=await continueTrip(id)}catch(nextError){console.error('Entrega registrada; falha ao preparar próxima parada:',nextError);saveStatus.textContent='Entrega registrada. Não foi possível preparar automaticamente a próxima parada: '+nextError.message;await carregarEntregas();show('entregas');continued=true;}
    if(!continued){await carregarEntregas();show('entregas');}
   }else{await carregarEntregas();show('entregas');}
- }catch(e){saveStatus.textContent='Erro: '+e.message}finally{salvarBtn.disabled=false}
+ }catch(e){saveStatus.textContent='Erro: '+e.message}finally{salvarBtn.disabled=!!window.GlobalProofOutbox?.has(entregaEmBaixa?.id)}
 }
 async function carregarDashboard(){
  if(!temAcessoTela('dashboard'))return;
@@ -879,6 +898,72 @@ async function abrirComprovante(id){
 }
 function fecharComprovante(){proofRequestId++;document.getElementById('proofModal').classList.add('hidden');document.body.classList.remove('proof-open')}
 function esc(v=''){return String(v).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[m]))}
+// The opt-in outbox never changes the permissions, route, or regular online proof flow.
+let pilotOutboxStart=null,pilotOutboxRows=[],pilotLockedId=null;
+function stopPilotOutbox(){window.GlobalProofOutbox?.stop();pilotOutboxStart=null;pilotOutboxRows=[];unlockPilotProof();for(const id of ['driverOutboxHomeNotice','driverOutboxProofNotice'])document.getElementById(id)?.classList.add('hidden');}
+function unlockPilotProof(){
+ if(pilotLockedId===null)return;pilotLockedId=null;
+ for(const control of [recNome,recFunc,obs,foto,fotoComprovante,aceite,salvarBtn,document.getElementById('gdTripFailureProof'),...document.querySelectorAll('#driverControls button')])if(control)control.disabled=false;
+}
+function lockPilotProof(id){
+ if(String(entregaEmBaixa?.id)!==String(id)||document.getElementById('nova').classList.contains('hidden'))return;
+ pilotLockedId=String(id);driverStep(3,true);
+ for(const control of [recNome,recFunc,obs,foto,fotoComprovante,aceite,salvarBtn,document.getElementById('gdTripFailureProof'),...document.querySelectorAll('#driverControls button')])if(control)control.disabled=true;
+ saveStatus.textContent='Comprovante guardado neste aparelho. Aguarde a confirmação do servidor.';
+}
+function renderPilotOutbox(rows,busy,online){
+ pilotOutboxRows=rows;
+ const current=rows.find(row=>row.deliveryId===String(entregaEmBaixa?.id));
+ for(const [id,items] of [['driverOutboxHomeNotice',rows],['driverOutboxProofNotice',current?[current]:[]]]){
+  const box=document.getElementById(id),button=box.querySelector('[data-outbox-retry]');
+  box.classList.toggle('hidden',items.length===0);
+  if(!items.length)continue;
+  const blocked=items.find(row=>row.blocked),uncertain=items.some(row=>row.blocked==='uncertain');
+  const nfs=items.map(row=>'NF '+row.nf).join(', ');
+  box.querySelector('[data-outbox-text]').textContent=blocked?(blocked.blocked==='uncertain'?nfs+': servidor não confirmou a baixa. Confira com a central antes de reenviar.':nfs+': envio necessita conferência da central. Comprovante preservado no aparelho.'):busy&&online?nfs+': enviando comprovante…':nfs+': comprovante guardado neste aparelho; envio automático quando houver conexão.';
+  button.textContent=uncertain?'Reenviar após conferência':'Tentar enviar agora';
+  button.disabled=busy||!online||!!blocked&&!uncertain;
+ }
+ if(current)lockPilotProof(current.deliveryId);else if(pilotLockedId!==null)unlockPilotProof();
+}
+async function retryPilotProof(){
+ const review=pilotOutboxRows.find(row=>row.blocked==='uncertain'&&(document.getElementById('nova').classList.contains('hidden')||row.deliveryId===String(entregaEmBaixa?.id)));
+ if(review){if(!confirm('Confirme com a central que a NF '+review.nf+' permanece pendente e deve ser reenviada. Deseja reenviar o comprovante salvo?'))return;await window.GlobalProofOutbox?.review(review.deliveryId);}
+ else await window.GlobalProofOutbox?.run(true);
+}
+function pilotTransport(userId){
+ const ensure=async()=>{const {data,error}=await sb.auth.getSession();if(error)throw error;if(data.session?.user?.id!==userId||perfil?.user_id!==userId||!window.GlobalProofOutbox?.enabled())throw Error('Sessão alterada');};
+ const unwrap=result=>{if(result.error){const e=result.error;throw {message:e.message,code:e.code,statusCode:e.statusCode??result.status,error:e.error};}return result.data;};
+ return {
+  async read(job){await ensure();return unwrap(await sb.from('global_entregas').select('*').eq('id',job.deliveryId).eq('motorista_id',userId).maybeSingle());},
+  async upload(path,file){await ensure();const result=await sb.storage.from('global-entregas').upload(path,file,{upsert:false});if(result.error)throw result.error;return result.data;},
+  async commit(job){
+   await ensure();let query=sb.from('global_entregas').update(job.payload).eq('id',job.deliveryId).eq('motorista_id',userId).neq('status','entregue');
+   for(const [field,value] of Object.entries(job.expected))query=value===null?query.is(field,null):query.eq(field,value);
+   return unwrap(await query.select('id').maybeSingle());
+  }
+ };
+}
+async function pilotProofConfirmed(job){
+ if(perfil?.user_id!==job.userId)return;
+ await window.GlobalProofDrafts?.completed(job.userId,job.deliveryId,perfil);
+ if(perfil?.user_id!==job.userId)return;
+ // A background confirmation must not interrupt another delivery or an active navigation.
+ const same=String(entregaEmBaixa?.id)===job.deliveryId&&!document.getElementById('nova').classList.contains('hidden');
+ if(same){
+  unlockPilotProof();entregaEmBaixa=null;chegadaEmBaixa=null;saveStatus.textContent='Entrega confirmada pelo servidor.';
+  try{if(await window.GlobalDriverManifestos?.onDeliverySaved(job.deliveryId))return;}catch(error){console.error('Comprovante confirmado; retomada da viagem pendente',error);}
+  await carregarEntregas();show('entregas');
+ }else if(!navAtiva&&!document.getElementById('entregas').classList.contains('hidden'))await carregarEntregas();
+}
+function iniciarPilotoEnvio(){
+ if(!window.GlobalProofOutbox||!window.GlobalProofDrafts||perfil?.perfil!=='motorista'||new URLSearchParams(location.search).get('piloto')!=='global-driver-2')return Promise.resolve(false);
+ if(pilotOutboxStart)return pilotOutboxStart;
+ const who=perfil,userId=who.user_id;
+ const authorized=()=>perfil?.user_id===userId&&perfil.ativo===true&&perfil.perfil==='motorista'&&['entregas.view','entregas.complete','entregas.upload_proof'].every(code=>permissionCodes.has(code));
+ pilotOutboxStart=window.GlobalProofOutbox.start({profile:who,eligible:profile=>window.GlobalProofDrafts.isEligible(profile),authorized,transport:pilotTransport(userId),status:renderPilotOutbox,confirmed:pilotProofConfirmed});
+ return pilotOutboxStart;
+}
 for(const field of [recNome,recFunc,obs,foto,fotoComprovante]){
  field.addEventListener(field.type==='file'?'change':'input',()=>window.GlobalProofDrafts?.changed(field.type==='file'));
 }
