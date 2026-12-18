@@ -82,7 +82,9 @@ test('GPS nativo mantém o token opaco e exige grant de rastreamento no servidor
 });
 
 test('endpoints complementares exigem grants individuais', () => {
-  assert.match(geocode, /global_driver_has_permission.*?nova\.geocode/s);
+  assert.match(geocode, /const permission=profile\.perfil==="motorista"\?"rotaIntegrada\.navigate":"nova\.geocode"/);
+  assert.match(geocode, /global_driver_has_permission",\{p_permission_code:permission\}/);
+  assert.match(geocode, /profile\.perfil==="motorista"&&entrega\.motorista_id!==user\.id/);
   assert.match(clearDelivery, /global_driver_user_has_permission.*?entregas\.delete/s);
   assert.match(googleStatus, /global_driver_user_has_permission.*?config\.test_integrations/s);
   assert.match(adminEdge, /global_driver_permission_catalog/);
