@@ -83,12 +83,12 @@ test('tela Dashboard consulta o endpoint sem a tela Entregas e mantém ações r
  const code=source.slice(source.indexOf('async function carregarDashboard(){'),source.indexOf('async function limparBaixa(id){'));
  const elements=Object.fromEntries(['dashboardScopeNotice','kEnt','kMot','kHoje','kGps','recentes'].map(id=>[id,{}]));
  const ctx={perfil:{perfil:'rastreamento',user_id:'actor-id'},dashboardLoadId:0,dashboardRecentCache:[],delegatedClearEnabled:false,permissionCodes:new Set(),document:{getElementById:id=>elements[id]},temAcessoTela:id=>id==='dashboard',
-  sb:{functions:{invoke:async(name)=>{assert.equal(name,'global-dashboard');return {data:{entregas:11,motoristas:6,comprovantes_hoje:1,com_gps:8,recentes:[{numero_nf:'747',destinatario:'Cliente',status:'entregue',has_comprovante:true}]}}}}},
+  sb:{functions:{invoke:async(name)=>{assert.equal(name,'global-dashboard');return {data:{entregas:11,motoristas:6,comprovantes_hoje:1,com_gps:8,pode_limpar:true,recentes:[{numero_nf:'747',destinatario:'Cliente',status:'entregue',has_comprovante:true}]}}}}},
   esc:x=>String(x||''),nomeDestinatario:x=>x,statusAcao:x=>x.status
  };
  vm.runInNewContext(code,ctx);await ctx.carregarDashboard();
  assert.deepEqual(['kEnt','kMot','kHoje','kGps'].map(id=>elements[id].textContent),[11,6,1,8]);
- assert.match(elements.recentes.innerHTML,/747.*Ver evidências.*Baixar comprovante/);assert.doesNotMatch(elements.recentes.innerHTML,/Limpar baixa/);assert.equal(elements.dashboardScopeNotice.hidden,true);
+ assert.match(elements.recentes.innerHTML,/747.*Ver evidências.*Baixar comprovante/);assert.match(elements.recentes.innerHTML,/Limpar baixa/);assert.equal(elements.dashboardScopeNotice.hidden,true);
 });
 
 const act=(action,screen='dashboard',extra={})=>({action,screen,entrega_id:id,...extra});
@@ -110,9 +110,33 @@ test('usuário sem permissão, inativo, motorista, fora do Dashboard ou pendente
  const h=setup(cfg);const res=await h.run('Bearer mock','POST',act('evidence'));assert.ok([403,409].includes(res.status));assert.equal(h.calls.signed.length,0);assert.equal(h.calls.updates.length,0);
  }
 });
-test('limpeza delegada sem autorização ou confirmação não altera banco nem arquivos',async()=>{
+test('limpeza delegada sem confirmação não altera banco nem arquivos',async()=>{
  const h=setup();const res=await h.run('Bearer mock','POST',act('clear'));assert.equal(res.status,403);assert.equal(h.calls.updates.length,0);assert.equal(h.calls.removed.length,0);
 });
 test('ação arbitrária não é aceita',async()=>{
  const h=setup();const res=await h.run('Bearer mock','POST',act('delete'));assert.equal(res.status,400);assert.equal(h.calls.updates.length,0);
+});
+
+const clearBody = (screen='dashboard',extra={})=>act('clear',screen,{confirmacao:'LIMPAR',expected_entregue_em:'2026-12-18T12:00:00Z',...extra});
+test('limpeza confirmada e autorizada retorna somente a baixa para pendente e remove arquivos vinculados',async()=>{
+ for(const screen of ['dashboard','entregas']){
+  const h=setup();const res=await h.run('Bearer mock','POST',clearBody(screen));
+  assert.equal(res.status,200);assert.equal((await res.json()).ok,true);
+  assert.equal(h.calls.updates.length,1);assert.equal(h.calls.updates[0].update.status,'pendente');assert.equal(h.calls.updates[0].update.confirmado,false);
+  assert.ok(!('motorista_id' in h.calls.updates[0].update));assert.ok(!('numero_nf' in h.calls.updates[0].update));
+  assert.equal(h.calls.removed.length,3);assert.ok(h.calls.removed.every(path=>path.startsWith(nested)));
+  assert.equal(h.calls.rpc[0][1],screen==='dashboard'?'dashboard.view':'entregas.view');
+ }
+});
+test('limpeza de outro escopo, motorista, inativo, sem grant ou baixa pendente é bloqueada',async()=>{
+ for(const cfg of [{allowed:false},{outside:true},{role:'motorista'},{active:false},{completed:false}]){
+  const h=setup(cfg);const res=await h.run('Bearer mock','POST',clearBody());assert.ok([403,409].includes(res.status));assert.equal(h.calls.updates.length,0);assert.equal(h.calls.removed.length,0);
+ }
+});
+test('confirmação vencida não limpa uma nova baixa e conflito de atualização não apaga arquivos',async()=>{
+ const stale=setup();assert.equal((await stale.run('Bearer mock','POST',clearBody('dashboard',{expected_entregue_em:'2026-12-17T12:00:00Z'}))).status,409);assert.equal(stale.calls.updates.length,0);
+ const conflict=setup({conflict:true});assert.equal((await conflict.run('Bearer mock','POST',clearBody())).status,409);assert.equal(conflict.calls.removed.length,0);
+});
+test('caminho de outro registro não é apagado',async()=>{
+ const h=setup({unsafe:true});const res=await h.run('Bearer mock','POST',clearBody());assert.equal(res.status,200);assert.ok((await res.json()).aviso);assert.equal(h.calls.removed.length,2);assert.ok(h.calls.removed.every(path=>path.startsWith(nested)));
 });
