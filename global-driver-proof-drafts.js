@@ -1,4 +1,4 @@
-/* Pilot: local-only proof drafts. Never submits a delivery or writes to Supabase. */
+/* Production: local-only proof drafts. Never submits a delivery or writes to Supabase. */
 (function(root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -6,7 +6,7 @@
 })(typeof window !== 'undefined' ? window : null, function() {
   'use strict';
   const TTL = 72 * 60 * 60 * 1000;
-  const PILOT_PROFILE_HASH = '3ff5389fdb86cf2f85798c18c77c39afb95808a8a06c4edfb1b8076df0f12786';
+  // Keep the original database name to recover drafts from the pilot.
   const DB_NAME = 'global-driver-proof-pilot-v1';
   const STORE = 'drafts';
   const keyOf = (userId, deliveryId) => JSON.stringify([String(userId), String(deliveryId)]);
@@ -14,10 +14,7 @@
     return !!profile?.user_id && profile.perfil === 'motorista' && profile.ativo === true;
   }
   async function eligible(profile, env) {
-    if (!roleEligible(profile) || new URLSearchParams(env.location?.search || '').get('piloto') !== 'global-driver-2' || !env.crypto?.subtle || !env.indexedDB) return false;
-    const name = String(profile.nome || '').trim().replace(/\s+/g, ' ').toLowerCase();
-    const bytes = await env.crypto.subtle.digest('SHA-256', new TextEncoder().encode(name));
-    return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,'0')).join('') === PILOT_PROFILE_HASH;
+    return roleEligible(profile) && !!env.crypto?.subtle && !!env.indexedDB;
   }
   function repository(indexedDB) {
     let handle;
@@ -89,7 +86,7 @@
     }
     async function open(options) {
       clearTimeout(timer);timer=null;current=null;
-      if (!roleEligible(options.profile)||new URLSearchParams(env.location?.search||'').get('piloto')!=='global-driver-2')return false;
+      if (!roleEligible(options.profile))return false;
       const s={...options,seq:++sequence,key:keyOf(options.profile.user_id,options.deliveryId),userId:String(options.profile.user_id),deliveryId:String(options.deliveryId),ready:false,edited:false,dirty:false,revision:0};
       current=s;
       try {
@@ -119,9 +116,9 @@
     async function logout(profile) {
       if(!roleEligible(profile))return;
       const s=current;current=null;clearTimeout(timer);timer=null;
-      // Clean a pilot device even if the current URL no longer contains the opt-in.
+      // Clear only this driver's local drafts, including any left by the pilot.
       if(!env.indexedDB&&!storage)return;
-      try {if(s?.userId===String(profile.user_id)||await eligible({...profile,ativo:true},{crypto:env.crypto,indexedDB:env.indexedDB,location:{search:'?piloto=global-driver-2'}}))await bounded(queue(()=>repo().removeUser(profile.user_id)));} catch {}
+      try {if(s?.userId===String(profile.user_id)||await eligible(profile,env))await bounded(queue(()=>repo().removeUser(profile.user_id)));} catch {}
     }
     return {open,changed,flush,completed,logout,isEligible:profile=>eligible(profile,env)};
   }
