@@ -766,7 +766,8 @@ function iniciarGpsPiloto(){
  return ctx;
 }
 async function enviarGpsPiloto(ctx){
- if(!gpsPilotoAtual(ctx)||document.visibilityState==='hidden'||navigator.onLine===false||monBusy)return false;
+ // Existing watch callbacks may still run in background; do not suppress them.
+ if(!gpsPilotoAtual(ctx)||navigator.onLine===false||monBusy)return false;
  const sample=ctx.policy.begin(Date.now());if(!sample)return false;
  monBusy=true;let ok=false;
  try{
