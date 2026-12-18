@@ -78,6 +78,11 @@
     return (data?.manifests || []).filter((item) => ['released', 'in_progress'].includes(item.status));
   };
   const ensurePushRegistration = async (userId) => {
+    // Esta distribuição Android ainda não possui google-services.json.
+    // O SDK Firebase lança uma exceção nativa se register() for chamado sem
+    // FirebaseApp inicializado; um catch JavaScript não protege o processo.
+    // O registro Android será habilitado pela distribuição FCM configurada.
+    if (window.Capacitor.getPlatform() === 'android') return;
     if (!push?.checkPermissions || !push?.register) return;
     try {
       const status = await push.checkPermissions();
