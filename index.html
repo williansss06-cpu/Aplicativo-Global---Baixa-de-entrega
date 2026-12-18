@@ -614,7 +614,7 @@ function delegatedProofAccess(screen=proofScreen()){
  return perfil?.perfil==='rastreamento'&&['dashboard','entregas'].includes(screen)&&temAcessoTela(screen);
 }
 function delegatedClearAccess(screen=proofScreen()){
- return delegatedProofAccess(screen)&&(screen==='dashboard'?delegatedClearEnabled:false); // Entregas clear enabled with the same owner's approval.
+ return delegatedProofAccess(screen)&&(screen==='dashboard'?delegatedClearEnabled:true);
 }
 function proofButton(x,screen='entregas'){
  if(!(x.status==='entregue'||x.confirmado))return 'Aguardando baixa';
@@ -641,7 +641,7 @@ async function limparBaixa(id){
  const ok=prompt('ATENÇÃO: esta ação apagará definitivamente a foto do local, o comprovante, eventual assinatura histórica, recebedor, data/hora e GPS da NF '+x.numero_nf+'. A nota e o motorista serão mantidos.\n\nDigite LIMPAR para confirmar:');
  if(ok!=='LIMPAR')return;
  try{
-  const data=delegated?await delegatedProofAction('clear',id,screen,{confirmacao:'LIMPAR'}):await (async()=>{const {data,error}=await sb.functions.invoke('global-limpar-baixa',{body:{entrega_id:id,confirmacao:'LIMPAR'}});if(error)throw error;return data})();
+  const data=delegated?await delegatedProofAction('clear',id,screen,{confirmacao:'LIMPAR',expected_entregue_em:x.entregue_em??null}):await (async()=>{const {data,error}=await sb.functions.invoke('global-limpar-baixa',{body:{entrega_id:id,confirmacao:'LIMPAR'}});if(error)throw error;return data})();
   if(!data?.ok)throw Error(data?.error||'Falha ao limpar');
   fecharComprovante();
   entregasCache=entregasCache.filter(e=>String(e.id)!==String(id));dashboardRecentCache=dashboardRecentCache.filter(e=>String(e.id)!==String(id));
