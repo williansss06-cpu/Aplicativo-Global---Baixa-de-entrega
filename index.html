@@ -134,6 +134,14 @@ body.proof-open{overflow:hidden;touch-action:none}
 .native-download summary{cursor:pointer;font-weight:700}
 .native-download ol{padding-left:18px;margin:6px 0 0;line-height:1.4}
 .native-download .pilot-note{font-size:10px;line-height:1.3;color:#adb6bf;margin:7px 0 0}
+/* Seção de instalação: recolhida ao abrir o login, expansível por clique ou teclado. */
+.native-download>.download-disclosure{margin:0;padding:0;border:0}
+.native-download>.download-disclosure>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:28px;list-style:none;color:#f7f8fa;font-size:14px;line-height:1.3}
+.native-download>.download-disclosure>summary::-webkit-details-marker{display:none}
+.native-download>.download-disclosure>summary::after{content:'▾';color:#ffb15c;font-size:18px;flex:none}
+.native-download>.download-disclosure[open]>summary::after{content:'▴'}
+.native-download>.download-disclosure>summary:focus-visible{outline:2px solid #ffb15c;outline-offset:4px;border-radius:4px}
+.native-download .download-disclosure-content{margin-top:12px;padding-top:12px;border-top:1px solid #394149}
 .screen-choice-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:8px;max-height:430px;overflow:auto}.screen-choice{display:flex;align-items:flex-start;gap:9px;margin:0;padding:11px;border:1px solid #d9dee4;border-radius:10px;background:#fff;font-size:13px;line-height:1.35}.screen-choice input{width:18px;height:18px;min-height:18px;margin:0;flex:0 0 auto;accent-color:var(--orange)}.screen-choice span{font-weight:700}.screen-choice small{display:block;color:#667085;font-weight:400;margin-top:3px}.screen-access-note{font-size:12px;line-height:1.45;color:#667085;background:#f7f8fa;border-radius:9px;padding:10px 12px;margin:10px 0 0}.access-modal{position:fixed;inset:0;z-index:10030;background:#07111dcc;display:flex;align-items:center;justify-content:center;padding:16px}.access-modal.hidden{display:none!important}.access-dialog{width:min(680px,100%);max-height:90vh;overflow:auto;background:#fff;border-radius:16px;padding:20px;box-shadow:0 22px 70px #0006}.access-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px}.access-head h2{font-size:20px;margin:0}.access-subtitle{color:#667085;font-size:13px;margin:4px 0 0}.access-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}.access-status{min-height:20px;font-size:12px;color:#526070;margin-top:8px}.access-buttons{display:flex;gap:6px;flex-wrap:wrap}.access-buttons .btn{padding:8px 10px;font-size:12px;white-space:nowrap}.table-status{white-space:nowrap}@media(max-width:600px){.screen-choice-grid{grid-template-columns:1fr}.access-modal{padding:8px}.access-dialog{padding:15px;max-height:94vh}.access-actions{flex-direction:column-reverse}.access-actions .btn{width:100%}.access-buttons{min-width:190px}}
 </style>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
@@ -160,15 +168,15 @@ body.nav-screen{overflow:hidden!important}
   <button class="btn orange full" style="margin-top:18px" onclick="entrar()">Entrar</button>
   <div id="loginStatus" class="status" style="background:#20252a;color:#bbb">Use um usuário criado no Supabase Auth.</div>
   <section id="nativeDownloadCard" class="native-download" data-device="other" aria-labelledby="nativeDownloadTitle">
-   <div class="download-kicker">Versão piloto</div>
-   <h2 id="nativeDownloadTitle">Global Driver</h2>
+   <details id="nativeDownloadDisclosure" class="download-disclosure">
+    <summary id="nativeDownloadTitle">Baixar aplicativo Global Driver</summary>
+    <div class="download-disclosure-content">
    <p class="download-meta"><strong id="nativeDownloadVersion">Piloto · v1.0</strong><span id="nativeDownloadDate">Atualizado 04/12/2026</span></p>
    <p id="nativeDownloadDetected" class="download-detected" aria-live="polite">Detectando aparelho…</p>
    <div class="download-actions">
     <a id="androidDownload" href="https://github.com/williansss06-cpu/Aplicativo-Global---Baixa-de-entrega/releases/latest/download/global-driver-android.apk"><span>Baixar para Android</span><small>Download direto do APK</small></a>
     <button id="iphoneDownload" type="button" disabled aria-disabled="true"><span>Baixar para iPhone</span><small>Em breve · TestFlight</small></button>
    </div>
-   <p id="nativeAppVersionStatus" class="download-version-state" aria-live="polite" hidden></p>
    <details>
     <summary>Instalação Android</summary>
     <ol>
@@ -178,6 +186,9 @@ body.nav-screen{overflow:hidden!important}
     </ol>
     <p class="pilot-note">APK para Android 7+ (fora da Play Store). Rastreamento disponível para motoristas ativos autorizados, em manifestos atribuídos.</p>
    </details>
+    </div>
+   </details>
+   <p id="nativeAppVersionStatus" class="download-version-state" aria-live="polite" hidden></p>
   </section>
 
  </div>
