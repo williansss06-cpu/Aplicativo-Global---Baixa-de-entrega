@@ -117,12 +117,33 @@ test('real transport scopes read and conditional update to the authenticated own
  ctx.perfil={...profile,user_id:'different'};
  await assert.rejects(api.read(job),/Sessão alterada/);
 });
-test('existing normal flow and receipt validation remain before the opt-in pilot branch',()=>{
+test('production retains receipt validation, active-driver authorization and normal online fallback',()=>{
  const html=require('node:fs').readFileSync(require('node:path').join(__dirname,'../index.html'),'utf8');
  const fn=html.slice(html.indexOf('async function salvarEntrega(){'),html.indexOf('async function carregarDashboard(){'));
  assert.ok(fn.indexOf("if(!aceite.checked)")<fn.indexOf("window.GlobalProofOutbox.enqueue"));
- assert.match(fn,/get\('piloto'\)==='global-driver-2'/);
+ assert.doesNotMatch(fn,/get\('piloto'\)/);
+ assert.match(fn,/if\(window\.GlobalProofOutbox\)/);
+ const start=html.slice(html.indexOf('function iniciarPilotoEnvio(){'),html.indexOf('for(const field of [recNome'));
+ assert.doesNotMatch(start,/get\('piloto'\)/);
+ assert.match(start,/perfil\.ativo!==true/);
+ assert.match(start,/perfil\?\.perfil!=='motorista'/);
+ assert.match(start,/permissionCodes\.has\(code\)/);
  assert.match(fn,/if\(window\.GlobalProofOutbox\.enabled\(\)\)/);
  assert.match(fn,/const \{data,error\}=await sb\.from\('global_entregas'\)\.update\(payload\)/);
  assert.match(html,/if\(await window\.GlobalDriverManifestos\?\.onDeliverySaved\(job\.deliveryId\)\)/);
+});
+test('production starts the offline queue for different active drivers without opt-in, never for viewers, inactive accounts or missing grants',async()=>{
+ const html=require('node:fs').readFileSync(require('node:path').join(__dirname,'../index.html'),'utf8');
+ const vm=require('node:vm');
+ const {eligible}=require('../global-driver-proof-drafts.js');
+ const webcrypto=require('node:crypto').webcrypto;
+ const driver={user_id:'driver-a',nome:'Outro Motorista',perfil:'motorista',ativo:true};
+ const required=['entregas.view','entregas.complete','entregas.upload_proof'];
+ const code=html.slice(html.indexOf('function iniciarPilotoEnvio(){'),html.indexOf('for(const field of [recNome'));
+ for(const [profile,grants,expected] of [[driver,required,true],[{...driver,user_id:'driver-b',nome:'Segundo Motorista'},required,true],[{...driver,perfil:'rastreamento'},required,false],[{...driver,perfil:'admin'},required,false],[{...driver,ativo:false},required,false],[driver,required.slice(0,2),false]]){
+  const env={location:{search:''},crypto:webcrypto,indexedDB:{}};
+  const ctx=vm.createContext({perfil:profile,permissionCodes:new Set(grants),pilotOutboxStart:null,pilotTransport:()=>({}),renderPilotOutbox:()=>{},pilotProofConfirmed:()=>{},window:{crypto:webcrypto,GlobalProofDrafts:{isEligible:p=>eligible(p,env)},GlobalProofOutbox:{start:async options=>await options.eligible(options.profile)&&options.authorized()}}});
+  vm.runInContext(code,ctx);
+  assert.equal(await ctx.iniciarPilotoEnvio(),expected);
+ }
 });

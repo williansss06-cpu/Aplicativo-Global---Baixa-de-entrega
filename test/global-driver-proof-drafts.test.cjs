@@ -6,7 +6,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const {createController,eligible,keyOf,TTL}=require('../global-driver-proof-drafts.js');
 const profile={user_id:'pilot-user',perfil:'motorista',ativo:true,nome:'Joel Aguiar Pareira'};
-const env={location:{search:'?piloto=global-driver-2'},crypto:webcrypto,indexedDB:{}};
+const env={location:{search:''},crypto:webcrypto,indexedDB:{}};
 const settle=()=>new Promise(r=>setImmediate(r));
 function fakeRepo(seed=[]){
  const map=new Map(seed.map(r=>[r.key,r]));let writes=0;
@@ -17,13 +17,24 @@ function fixture(deliveryId='d1',p=profile){
  return {deliveryId,profile:p,current:()=>valid,capture:()=>({...form}),restore:draft=>{restored=draft;form={...draft};return true},status:s=>notices.push(s),notices,get restored(){return restored},setForm:next=>form=next,invalidate:()=>valid=false};
 }
 const file=(name)=>new File(['test data'],name,{type:'image/jpeg'});
-test('pilot requires explicit link and the active selected driver; not admin, other motorists or inactive account',async()=>{
- assert.equal(await eligible(profile,env),true);
- for(const p of [{...profile,nome:'Outro Motorista'},{...profile,perfil:'admin'},{...profile,ativo:false}]) assert.equal(await eligible(p,env),false);
- assert.equal(await eligible(profile,{...env,location:{search:''}}),false);
+test('production supports every active driver on the normal or old pilot URL, but never other roles, inactive accounts or unsupported browsers',async()=>{
+ const other={...profile,user_id:'another-driver',nome:'Outro Motorista'};
+ for(const p of [profile,other]) {
+  assert.equal(await eligible(p,env),true);
+  assert.equal(await eligible(p,{...env,location:{search:'?piloto=global-driver-2'}}),true);
+ }
+ for(const p of [{...profile,perfil:'admin'},{...profile,perfil:'rastreamento'},{...profile,ativo:false},{...profile,user_id:null}]) assert.equal(await eligible(p,env),false);
+ for(const e of [{...env,indexedDB:null},{...env,crypto:null}])assert.equal(await eligible(profile,e),false);
  const store=fakeRepo(),ctl=createController(env,store);
- assert.equal(await ctl.open(fixture('d1',{...profile,nome:'Outro'})),false);
+ assert.equal(await ctl.open(fixture('d1',{...profile,ativo:false})),false);
  ctl.changed(true);await settle();assert.equal(store.writes,0);
+ assert.equal(await ctl.open(fixture('d1',other)),true);
+});
+test('old pilot drafts are available on the regular production URL',async()=>{
+ const store=fakeRepo(),legacy=createController({...env,location:{search:'?piloto=global-driver-2'}},store),f=fixture();
+ await legacy.open(f);f.setForm({name:'Rascunho do piloto',stage:0});legacy.changed(true);await settle();
+ const next=fixture();assert.equal(await createController(env,store).open(next),true);
+ assert.equal(next.restored.name,'Rascunho do piloto');
 });
 test('draft saves fields and both original photos, restores after page reload without submitting',async()=>{
  const store=fakeRepo(),a=createController(env,store),first=fixture();
