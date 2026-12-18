@@ -110,9 +110,9 @@
         return true;
       } catch {if(active(s))say(s,'Proteção local indisponível. O fluxo normal continua funcionando.');if(current===s)current=null;return false;}
     }
-    async function completed(userId,deliveryId) {
+    async function completed(userId,deliveryId,profile=null) {
       const s=current;
-      if(!storage)return;
+      if(!storage){try{if(!profile||!await eligible(profile,env))return;}catch{return;}}
       if(s&&s.userId===String(userId)&&s.deliveryId===String(deliveryId)){clearTimeout(timer);timer=null;current=null;}
       try {await bounded(queue(()=>repo().remove(keyOf(userId,deliveryId))));} catch {/* Never block a server-confirmed delivery. */}
     }
@@ -123,7 +123,7 @@
       if(!env.indexedDB&&!storage)return;
       try {if(s?.userId===String(profile.user_id)||await eligible({...profile,ativo:true},{crypto:env.crypto,indexedDB:env.indexedDB,location:{search:'?piloto=global-driver-2'}}))await bounded(queue(()=>repo().removeUser(profile.user_id)));} catch {}
     }
-    return {open,changed,flush,completed,logout};
+    return {open,changed,flush,completed,logout,isEligible:profile=>eligible(profile,env)};
   }
   return {createController,repository,keyOf,eligible,TTL};
 });
