@@ -953,7 +953,7 @@
     saveActiveTrip(current);
     if(typeof window.abrirRotaEntrega!=='function')throw new Error('A navegação integrada não está disponível.');
     await window.abrirRotaEntrega(invoice.entrega_id);
-    renderTripRouteContext(detail,trip,invoice);
+    if(!document.getElementById('rotaIntegrada')?.classList.contains('hidden')&&String(rotaAtual?.id)===String(invoice.entrega_id))renderTripRouteContext(detail,trip,invoice);
   };
   const startDriverTrip = async (manifestId) => {
     const detail=detailForManifest(manifestId);const trip=detail&&tripForDetail(detail);const invoice=currentPendingInvoice(trip);
@@ -973,11 +973,12 @@
     const invoice=savedInvoice&&savedInvoice.delivery_status!=='entregue'&&!savedInvoice.attempt_failed?savedInvoice:currentPendingInvoice(trip);
     if(!invoice){await invoke({action:'complete-manifest',id:manifestId});clearActiveTrip(manifestId);await legacy.carregarEntregas();return;}
     pauseOtherActiveTrip(manifestId);
-    if(savedInvoice&&savedInvoice.parada_id===invoice.parada_id&&typeof window.iniciarBaixa==='function'&&saved?.resume_proof===true){window.iniciarBaixa(invoice.entrega_id);return;}
+    if(savedInvoice&&savedInvoice.parada_id===invoice.parada_id&&typeof window.iniciarBaixa==='function'&&saved?.resume_proof===true){await window.iniciarBaixa(invoice.entrega_id,saved.arrival_note||null);return;}
     await openTripNavigation(detail,trip,invoice);
   };
   const resumeSavedActiveTrip = async () => {
     if(legacy.perfil?.perfil!=='motorista'||document.visibilityState!=='visible')return false;
+    if(!document.getElementById('nova')?.classList.contains('hidden')&&legacy.proofDeliveryId)return false;
     const saved=readActiveTrip();
     if(!saved||saved.paused!==false)return false;
     const detail=state.driverManifests.find((item)=>String(item.manifest?.id)===String(saved.manifest_id));
@@ -1245,7 +1246,15 @@
     document.getElementById('gdRefresh')?.addEventListener('click',()=>loadAdminData().catch(showError));
     document.getElementById('gdCloseReorder')?.addEventListener('click',closeReorder);
     const originalShow=window.show;
-    if(typeof originalShow==='function')window.show=function(id,button){const routePage=document.getElementById('rotaIntegrada');if(id!=='rotaIntegrada'&&routePage&&!routePage.classList.contains('hidden')){const saved=readActiveTrip();if(saved&&saved.paused===false)saveActiveTrip({...saved,paused:true});}originalShow(id,button);openPageHandler(id);};
+    if(typeof originalShow==='function')window.show=function(id,button){
+      const routePage=document.getElementById('rotaIntegrada'),leftRoute=id!=='rotaIntegrada'&&routePage&&!routePage.classList.contains('hidden');
+      const result=originalShow(id,button);
+      if(!result)return false;
+      const saved=readActiveTrip();
+      if(id==='baixa'&&saved&&String(saved.current_delivery_id)===String(legacy.proofDeliveryId))saveActiveTrip({...saved,paused:true,resume_proof:true,arrival_note:legacy.arrivalNote||null});
+      else if(leftRoute&&saved&&saved.paused===false)saveActiveTrip({...saved,paused:true});
+      openPageHandler(id);return true;
+    };
     const originalLogout=window.sair;
     if(typeof originalLogout==='function')window.sair=async function(...args){const saved=readActiveTrip();if(saved&&saved.paused===false){saveActiveTrip({...saved,paused:true,logout_at:new Date().toISOString()});showMessage('Viagem preservada para retomada após o próximo login. O evento de logout não é enviado à Torre nesta versão.','gd-alert');}return originalLogout.apply(this,args);};
     const originalRender=window.renderEntregas;
