@@ -31,7 +31,9 @@ test('retomada automática só abre manifesto ativo e checkpoint não pausado', 
   assert.match(resume, /detail\.manifest\?\.status!=='in_progress'/);
   assert.match(resume, /await resumeDriverTrip\(saved\.manifest_id\)/);
   const install = section(manifests, '  const install = () => {', '  if(document.readyState===');
-  assert.match(install, /window\.show=function\(id,button\)\{const routePage=document\.getElementById\('rotaIntegrada'\);if\(id!=='rotaIntegrada'&&routePage&&!routePage\.classList\.contains\('hidden'\)\)/);
+  assert.match(install, /window\.show=function\(id,button\)\{\s*const routePage=document\.getElementById\('rotaIntegrada'\),leftRoute=id!=='rotaIntegrada'&&routePage&&!routePage\.classList\.contains\('hidden'\)/);
+  assert.match(install, /const result=originalShow\(id,button\);\s*if\(!result\)return false/);
+  assert.match(install, /resume_proof:true,arrival_note:legacy\.arrivalNote\|\|null/);
   assert.match(install, /window\.renderEntregas=function\(\)\{originalRender\(\);if\(legacy\.perfil\?\.perfil==='motorista'\)\{state\.resumeAfterForeground=true;state\.resumeRequestVersion\+\+/);
 });
 

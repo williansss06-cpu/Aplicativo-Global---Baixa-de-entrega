@@ -41,7 +41,7 @@ test('frontend esconde telas por grants, edita matriz existente e mantém gestã
   assert.match(index, /action:'update_permissions',user_id:row\.dataset\.userId,permission_codes:codes/);
   assert.match(index, /userCreationPanel/);
   assert.match(index, /global_driver_list_users_limited/);
-  assert.match(index, /function show\(id,btn\)\{if\(!temAcessoTela\(id\)\)return false/);
+  assert.match(index, /function show\(id,btn\)\{if\(id==='baixa'\)\{if\(!podeAbrirBaixa\(entregaEmBaixa\)\)return false;\}else if\(!temAcessoTela\(id\)\)return false/);
 });
 
 test('Edge manifestos valida grants e nega ações não mapeadas; mantém escopo de manifesto não-admin', () => {
