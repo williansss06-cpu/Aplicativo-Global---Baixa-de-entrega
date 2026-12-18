@@ -9,7 +9,7 @@ const cors = {
 };
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: cors});
 const recentFields = "id,numero_nf,destinatario,motorista_nome,created_at,entregue_em,status,confirmado";
-const delegatedClearEnabled = false; // Enable only after the owner approves delegated deletion.
+const delegatedClearEnabled = true; // Owner approved all three actions for authorized screens.
 const adminProofFields = ",recebedor_nome,cidade,uf,foto_path,foto_comprovante_path,assinatura_path";
 
 const validId = (x: unknown): x is string => typeof x === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x);
@@ -46,6 +46,8 @@ async function authorizedAction(db: any, userId: string, profile: any, body: any
   if (delivery.status !== "entregue" && delivery.confirmado !== true) return reply({error:"Entrega ainda sem baixa"},409);
 
   if (action === "clear") {
+    if (!Object.hasOwn(body,"expected_entregue_em") || body.expected_entregue_em !== delivery.entregue_em)
+      return reply({error:"Baixa alterada; recarregue a tela antes de confirmar"},409);
     // Compare-and-set guards against clearing a different completion after a concurrent change.
     let q = db.from("global_entregas").update({
       recebedor_nome:null,recebedor_documento:null,recebedor_funcao:null,observacoes:null,
