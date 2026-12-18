@@ -95,6 +95,11 @@ test('integration: fresh fix requested only when due; permission denial stops su
  h.requested[0].error({code:1});h.setNow(60000);await h.run('pulsoGpsPiloto(gpsPilotoCtx)');assert.equal(h.requested.length,1);
  assert.equal(h.writes.length,1);
 });
+test('integration: background watch events remain usable without supplemental background requests',async()=>{
+ const h=harness();await h.run('configurarGpsPiloto(perfil)');h.context.position=fix(0,10);await h.run('transmitirMonitorPiloto(position)');
+ h.setNow(30000);h.context.document.visibilityState='hidden';await h.run('pulsoGpsPiloto(gpsPilotoCtx)');assert.equal(h.requested.length,0);
+ h.context.position=fix(30000,10);await h.run('transmitirMonitorPiloto(position)');assert.equal(h.writes.length,2);
+});
 test('existing fallback path, route navigation and pilot shutdown remain wired',()=>{
  assert.match(html,/if\(gpsPilotoAutorizado\(\)\)return transmitirMonitorPiloto\(p\);if\(!ponto\|\|!navAtiva/);
  assert.match(html,/Date\.now\(\)-monUltimo<30000/);
